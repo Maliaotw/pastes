@@ -58,7 +58,8 @@ func postKey(_ spec: String) {
         }
     }
     guard let code = keyCodes[key] else { die("不認得的按鍵：\(key)") }
-    let src = CGEventSource(stateID: .hidSystemState)
+    // 用私有的事件來源，每個事件都明確設定修飾鍵：共用的系統狀態會把上一次的 ⌘ 帶到下一個按鍵
+    let src = CGEventSource(stateID: .privateState)
     let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)!
     let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)!
     down.flags = flags
@@ -70,11 +71,12 @@ func postKey(_ spec: String) {
 }
 
 func typeText(_ s: String) {
-    let src = CGEventSource(stateID: .hidSystemState)
+    let src = CGEventSource(stateID: .privateState)
     for ch in s {
         let units = Array(String(ch).utf16)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)!
+            e.flags = []
             e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             e.post(tap: .cghidEventTap)
             usleep(12_000)
@@ -100,6 +102,26 @@ func panelOnscreen() -> Bool {
         guard let b = w[kCGWindowBounds as String] as? [String: Any], let width = b["Width"] as? Double, let height = b["Height"] as? Double else { return false }
         return width >= 600 && height >= 300 && width <= 900
     }
+}
+
+func click(_ x: Double, _ y: Double) {
+    let src = CGEventSource(stateID: .privateState)
+    let p = CGPoint(x: x, y: y)
+    for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!
+        e.post(tap: .cghidEventTap)
+        usleep(60_000)
+    }
+}
+
+/// 選單列上 pastes 的圖示：pastes 擁有、在選單列高度（y < 40）、寬度小於 80 的視窗。
+func statusItemCenter() -> CGPoint? {
+    for w in onscreenWindows(owner: "pastes") {
+        guard let b = w[kCGWindowBounds as String] as? [String: Any], let x = b["X"] as? Double, let y = b["Y"] as? Double,
+              let width = b["Width"] as? Double, let height = b["Height"] as? Double else { continue }
+        if y < 40 && width < 80 && height < 40 { return CGPoint(x: x + width / 2, y: y + height / 2) }
+    }
+    return nil
 }
 
 // ---------- 剪貼簿 ----------
@@ -192,13 +214,21 @@ func menuItems(_ menu: AXUIElement) -> [AXUIElement] {
     return items
 }
 
+/// 打開選單列選單。先用 AX 按圖示，打不開就用滑鼠點圖示的位置。回傳之後要在裡面找選單項目的元素。
 func openTray(_ bundle: String) -> AXUIElement {
     let a = axApp(bundle)
-    guard let extras = attr(a, "AXExtrasMenuBar") else { die("找不到 \(bundle) 的選單列圖示") }
-    // swiftlint:disable:next force_cast
-    let bar = extras as! AXUIElement
-    guard let item = children(bar).first else { die("選單列圖示沒有項目") }
-    AXUIElementPerformAction(item, kAXPressAction as CFString)
+    var item: AXUIElement = a
+    if let extras = attr(a, "AXExtrasMenuBar"), let first = children(extras as! AXUIElement).first {
+        item = first
+        AXUIElementPerformAction(first, kAXPressAction as CFString)
+        for _ in 0..<15 {
+            usleep(100_000)
+            if !menuItems(a).isEmpty { return a }
+        }
+    }
+    guard let c = statusItemCenter() else { die("找不到 \(bundle) 的選單列圖示") }
+    click(Double(c.x), Double(c.y))
+    item = a
     // 選單打開後項目才會出現在 AX 樹裡，等最多 3 秒
     for _ in 0..<30 {
         usleep(100_000)
@@ -341,6 +371,37 @@ case "tray-dump":
     } else {
         print("沒有 AXExtrasMenuBar")
     }
+case "tray-keys":
+    // tray-keys <bundle> up up return：打開選單後用鍵盤選（AX 找不到選單項目時用）
+    _ = openTray(rest[0])
+    usleep(300_000)
+    for k in rest.dropFirst() { postKey(k); usleep(150_000) }
+    usleep(300_000)
+case "status-item":
+    if let c = statusItemCenter() { print("\(c.x),\(c.y)") } else { exit(8) }
+case "ax-focused":
+    let a = axApp(rest.first ?? "tw.maliao.pastes")
+    if let f = attr(a, kAXFocusedUIElementAttribute) { print(str(f as! AXUIElement, kAXValueAttribute)) }
+case "dismiss-prompts":
+    // 系統權限提示（例如「允許 Python 尋找區域網路上的裝置」）會擋在畫面中間：按「不允許」
+    var n = 0
+    for ra in NSWorkspace.shared.runningApplications {
+        let el = AXUIElementCreateApplication(ra.processIdentifier)
+        AXUIElementSetMessagingTimeout(el, 0.5)
+        for w in (attr(el, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+            _ = walk(w) { b in
+                let t = str(b, kAXTitleAttribute)
+                if str(b, kAXRoleAttribute) == kAXButtonRole as String && (t == "Don’t Allow" || t == "Don't Allow") {
+                    AXUIElementPerformAction(b, kAXPressAction as CFString)
+                    print("按了 \(ra.localizedName ?? "?") 的「\(t)」")
+                    n += 1
+                    return true
+                }
+                return false
+            }
+        }
+    }
+    print("\(n)")
 case "tray-titles":
     let item = openTray(rest.first ?? "tw.maliao.pastes")
     for m in menuItems(item) { print(str(m, kAXTitleAttribute)) }
@@ -349,6 +410,7 @@ case "tray":
     // tray <bundle> <第一層標題> [<子選單標題>]；標題用「包含」比對
     let item = openTray(rest[0])
     var scope: AXUIElement = item
+    if rest.count > 1 && menuItems(item).isEmpty { postKey("esc"); exit(7) }
     for (i, want) in rest.dropFirst().enumerated() {
         guard let m = menuItems(scope).first(where: { str($0, kAXTitleAttribute).contains(want) }) else {
             postKey("esc")

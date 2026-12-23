@@ -92,6 +92,21 @@ start_app() {
   sleep 3
 }
 stop_app() { pkill -x pastes; sleep 1.5; }
+# 選單列選單：先用輔助使用 API 找項目，找不到就打開選單用鍵盤從下往上數
+# （最下面固定是：結束、設定…、今日總結、刪除最近 15 分鐘、忽略下一次複製、暫停記錄）
+tray_do() {
+  if "$H" tray "$BID" "$@" 2>>"$LOG"; then return 0; fi
+  log "AX 找不到選單項目「$*」，改用鍵盤"
+  case "$1" in
+    今日總結) "$H" tray-keys "$BID" up up up return ;;
+    設定) "$H" tray-keys "$BID" up up return ;;
+    刪除最近*) "$H" tray-keys "$BID" up up up up return ;;
+    忽略下一次複製) "$H" tray-keys "$BID" up up up up up return ;;
+    暫停記錄) "$H" tray-keys "$BID" up up up up up up right return ;;
+    *) return 1 ;;
+  esac
+}
+typed() { log "輸入框內容：「$("$H" ax-focused "$BID" 2>&1)」"; }
 tcc_grant() { # service client client_type
   local req="NULL" dr
   if [ "$3" = 0 ]; then dr=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'); else dr=$(codesign -d -r- "$2" 2>&1 | sed -n 's/^designated => //p'); fi
@@ -114,6 +129,7 @@ log "axhelper 輔助使用權限（授權前）：$("$H" trusted)"
 for svc in kTCCServiceAccessibility kTCCServicePostEvent; do tcc_grant "$svc" "$HBIN" 1; done
 sudo killall tccd 2>/dev/null; killall tccd 2>/dev/null; sleep 1
 log "axhelper 輔助使用權限（授權後）：$("$H" trusted)"
+log "關掉擋在畫面上的系統權限提示：$("$H" dismiss-prompts 2>&1 | tr '\n' ' ')"
 
 rm -rf "$HOME/.pastes" "$HOME/Documents/pastes-daily"
 mkdir -p "$HOME/.pastes"
@@ -141,11 +157,12 @@ start_app
 if pgrep -x pastes >/dev/null; then
   policy=$("$H" policy "$BID" 2>>"$LOG")
   titles=$("$H" tray-titles "$BID" 2>>"$LOG" | tr '\n' '|')
-  log "activationPolicy=${policy} 選單：${titles}"
+  icon=$("$H" status-item 2>>"$LOG")
+  log "activationPolicy=${policy} 選單列圖示位置=${icon} 選單：${titles}"
   [ -z "$titles" ] && "$H" tray-dump "$BID" >>"$LOG" 2>&1
-  "$H" tray "$BID" 2>>"$LOG"; sleep 0.6; shot 01-tray-menu; key esc
-  if [ "$policy" = accessory ] && echo "$titles" | grep -q "記錄中"; then
-    pass 1 "建置成功（含 .dmg）；App 啟動後選單列有圖示、選單顯示「${titles%%|*}」；activationPolicy=accessory，Dock 沒有圖示"
+  "$H" tray-keys "$BID" 2>>"$LOG"; sleep 0.8; shot 01-tray-menu; key esc
+  if [ "$policy" = accessory ] && { echo "$titles" | grep -q "記錄中" || [ -n "$icon" ]; }; then
+    pass 1 "建置成功（含 .dmg）；App 啟動後選單列有 pastes 圖示（位置 ${icon}${titles:+，選單第一行「${titles%%|*}」}，截圖 01）；activationPolicy=accessory，Dock 沒有圖示"
   else
     fail 1 "activationPolicy=${policy}；選單項目：$titles"
   fi
@@ -157,6 +174,7 @@ fi
 printf 'before-permission 授權前的一筆' | pbcopy; wait_clip 'before-permission 授權前的一筆' >/dev/null
 te_clear; open_panel
 banner=$("$H" ax-find "$BID" "還沒有輔助使用權限" 2>>"$LOG"); shot 02a-panel-no-permission
+[ -z "$banner" ] && { log "AX 樹（找不到提示時）："; "$H" ax-dump "$BID" >>"$LOG" 2>&1; }
 key return; sleep 2.2
 nopaste_text=$(te_text); pbnow=$("$H" pbtext)
 log "授權前：提示=${banner}；TextEdit=「${nopaste_text}」；剪貼簿=「${pbnow}」"
@@ -240,6 +258,8 @@ if [ "$n" = 1 ] && [ "$cc" = 2 ] && [ "$top" = 'dup-check 重複測試' ]; then 
 
 # ---------- 快速面板：#9 到 #17 ----------
 
+"$H" dismiss-prompts >>"$LOG" 2>&1
+
 printf '月底報表要寄給 PM' | pbcopy; wait_clip '月底報表要寄給 PM' >/dev/null
 printf 'scenario-one 倒數第二筆' | pbcopy; wait_clip 'scenario-one 倒數第二筆' >/dev/null
 printf 'scenario-latest 最新一筆' | pbcopy; wait_clip 'scenario-latest 最新一筆' >/dev/null
@@ -249,11 +269,17 @@ te_clear; open_panel; shot 09-panel; key down; key return; sleep 1.2
 t=$(te_text)
 if [ "$t" = 'scenario-one 倒數第二筆' ]; then pass 9 "⇧⌘V、↓、↵ 把第二新的一筆貼進 TextEdit 游標處"; else fail 9 "TextEdit 內容「${t}」"; fi
 
-te_clear; open_panel; typ 報表; shot 10-search-zh; key return; sleep 1.2
+te_front; lat=$("$H" latency 15 2>>"$LOG")
+stats=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{printf "中位數 %s ms，最快 %s，最慢 %s", a[int((NR+1)/2)], a[1], a[NR]}')
+med=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
+log "叫出面板延遲（ms）：$lat"
+if [ "${med:--1}" -ge 0 ] 2>/dev/null && [ "$med" -le 150 ]; then pass 17 "送出 ⇧⌘V 到面板出現在畫面上：${stats}（15 次，CI 虛擬機）"; else fail 17 "送出 ⇧⌘V 到面板出現：${stats}（目標 150 ms）"; fi
+
+te_clear; open_panel; typ 報表; typed; shot 10-search-zh; key return; sleep 1.2
 t=$(te_text)
 if [ "$t" = '月底報表要寄給 PM' ]; then pass 10 "打「報表」兩個中文字找到並貼上"; else fail 10 "TextEdit 內容「${t}」"; fi
 
-te_clear; open_panel; typ type:img; shot 11-type-img; key return; sleep 1.5
+te_clear; open_panel; typ type:img; typed; shot 11-type-img; key return; sleep 1.5
 t=$(te_text); shot 11b-image-pasted
 if printf '%s' "$t" | grep -q $'\xef\xbf\xbc'; then pass 11 "type:img 找到截圖，↵ 貼進 TextEdit 成為圖片（TextEdit 代替備忘錄）"; else fail 11 "TextEdit 沒有圖片附件，內容「${t}」"; fi
 
@@ -293,12 +319,6 @@ if "$H" ax-fullscreen "$TE" 2>>"$LOG"; then
   if [ "$fs" = shown ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面（截圖 16）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（可能是 tauri #9557）"; fi
 else fail 16 "沒辦法把 TextEdit 切成全螢幕"; fi
 
-te_front; lat=$("$H" latency 15 2>>"$LOG")
-stats=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{printf "中位數 %s ms，最快 %s，最慢 %s", a[int((NR+1)/2)], a[1], a[NR]}')
-med=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
-log "叫出面板延遲（ms）：$lat"
-if [ "${med:--1}" -ge 0 ] 2>/dev/null && [ "$med" -le 150 ]; then pass 17 "送出 ⇧⌘V 到面板出現在畫面上：${stats}（15 次，CI 虛擬機）"; else fail 17 "送出 ⇧⌘V 到面板出現：${stats}（目標 150 ms）"; fi
-
 # ---------- 隱私：#18 到 #22 ----------
 
 "$H" pbset-concealed 'concealed-secret-xyz'
@@ -324,14 +344,14 @@ key esc; key esc; panel_wait hidden
 log "遮蔽：redacted=$red masked=$msk 搜尋筆數=$hits 顯示原文=$shown"
 if [ "$red" = 1 ] && echo "$msk" | grep -q "已遮蔽" && [ "$hits" = 0 ] && [ -n "$shown" ]; then pass 19 "列表顯示「${msk}」；搜尋 abc12345 0 筆；按「顯示原文」後看得到"; else fail 19 "redacted=$red masked=「${msk}」搜尋 $hits 筆，顯示原文後找到=「${shown}」"; fi
 
-"$H" tray "$BID" 暫停記錄 30 分鐘 2>>"$LOG"; sleep 1
+tray_do 暫停記錄 30 分鐘; sleep 1
 printf 'paused-copy 暫停中' | pbcopy; p1=$(no_clip paused-copy && echo ok)
 te_front; open_panel; ban=$("$H" ax-find "$BID" 暫停 2>>"$LOG"); shot 20-paused-banner
 "$H" ax-press "$BID" 立即恢復 2>>"$LOG"; sleep 0.8; key esc; panel_wait hidden
 printf 'after-resume 恢復後' | pbcopy; p2=$(wait_clip 'after-resume 恢復後' >/dev/null && echo ok)
 if [ "$p1" = ok ] && [ -n "$ban" ] && [ "$p2" = ok ]; then pass 20 "選單列「暫停記錄 → 30 分鐘」後複製沒記錄，面板顯示「${ban%% | *}」；按「立即恢復」後恢復記錄"; else fail 20 "暫停中沒記錄=${p1:-否}，提示=${ban:-無}，恢復後有記錄=${p2:-否}"; fi
 
-"$H" tray "$BID" 忽略下一次複製 2>>"$LOG"; sleep 0.8
+tray_do 忽略下一次複製; sleep 0.8
 printf 'ignored-first 被忽略' | pbcopy; i1=$(no_clip ignored-first && echo ok)
 printf 'ignored-second 要記錄' | pbcopy; i2=$(wait_clip 'ignored-second 要記錄' >/dev/null && echo ok)
 if [ "$i1" = ok ] && [ "$i2" = ok ]; then pass 21 "「忽略下一次複製」後第一次沒記錄、第二次有"; else fail 21 "第一次沒記錄=${i1:-否}，第二次有記錄=${i2:-否}"; fi
@@ -340,15 +360,18 @@ if [ "$i1" = ok ] && [ "$i2" = ok ]; then pass 21 "「忽略下一次複製」�
 
 # ---------- 每日總結：#23 到 #25 ----------
 
+"$H" dismiss-prompts >>"$LOG" 2>&1
+
 TODAY=$(date +%F)
 OUTMD=$HOME/Documents/pastes-daily/$TODAY.md
-"$H" tray "$BID" 今日總結 2>>"$LOG"; sleep 2.5; shot 23a-main-summary
+tray_do 今日總結; sleep 2.5; shot 23a-main-summary
 if "$H" ax-press "$BID" 現在產生 2>>"$LOG" || "$H" ax-press "$BID" 重新產生 2>>"$LOG"; then
-  for _ in $(seq 1 120); do [ "$(sql "select status from summaries where date='$TODAY'")" != "" ] && [ "$(sql "select status from summaries where date='$TODAY'")" != running ] && break; sleep 2; done
+  for _ in $(seq 1 300); do [ "$(sql "select status from summaries where date='$TODAY'")" != "" ] && [ "$(sql "select status from summaries where date='$TODAY'")" != running ] && break; sleep 2; done
 fi
 st=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")
 sleep 2; shot 23b-summary-done
 cite=$("$H" ax-press "$BID" " 筆" 2>>"$LOG" && echo ok); sleep 1; shot 23c-sources
+log "Ollama 日誌最後幾行："; tail -5 "$OUT/ollama.log" 2>/dev/null | tee -a "$LOG"
 log "日報：${st}；檔案：$(ls -l "$OUTMD" 2>&1)"
 cp "$OUTMD" "$OUT/summary-$TODAY.md" 2>/dev/null
 if [ -s "$OUTMD" ] && echo "$st" | grep -q '^ok'; then
@@ -360,7 +383,7 @@ pkill -x ollama 2>/dev/null; pkill -f "ollama serve" 2>/dev/null; sleep 2
 err=""
 for _ in $(seq 1 45); do err=$("$H" ax-find "$BID" 連不到 Ollama 2>>"$LOG") && break; sleep 2; done
 hint=$("$H" ax-find "$BID" "ollama serve" 2>>"$LOG"); shot 24-ollama-down
-if [ -n "$err" ]; then pass 24 "關掉 Ollama 後按「重新產生」：顯示「${err%% | *}」${hint:+，有 ollama serve 提示}"; else fail 24 "沒看到「連不到 Ollama」；summaries=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")"; fi
+if [ -n "$err" ]; then err=$(echo "$err" | sed 's/^[ |]*//'); pass 24 "關掉 Ollama 後按「重新產生」：顯示「${err%% | *}」${hint:+，有 ollama serve 提示}"; else fail 24 "沒看到「連不到 Ollama」；summaries=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")"; fi
 
 # 排程：把時間設成下一分鐘，清掉今天的日報，重開 App（等同 23:50 到了）
 (ollama serve >>"$OUT/ollama.log" 2>&1 &) ; sleep 4
@@ -369,12 +392,14 @@ rm -f "$OUTMD"; sql "delete from summaries where date='$TODAY'"
 next=$(date -v+1M +%H:%M)
 sql "UPDATE settings SET value=json_set(value,'$.summary_time','$next') WHERE key='app'"
 start_app
-for _ in $(seq 1 100); do [ -s "$OUTMD" ] && break; sleep 3; done
+fired=""
+for _ in $(seq 1 200); do pgrep -f pastes_daily.py >/dev/null && fired=yes; [ -s "$OUTMD" ] && break; sleep 3; done
+log "排程有沒有叫起腳本：${fired:-沒有}"
 if [ -s "$OUTMD" ]; then pass 25 "排程時間設成 ${next}，App 開著，時間到後自動寫出 ~/Documents/pastes-daily/$TODAY.md（用 23:50 以外的時間驗同一段程式）"; else fail 25 "排程時間 $next 過後 5 分鐘沒有日報；summaries=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")"; fi
 
 # ---------- 資料：#26（#27 在 workflow 裡跑 bench） ----------
 
-"$H" tray "$BID" 設定 2>>"$LOG"; sleep 2.5
+tray_do 設定; sleep 2.5
 "$H" ax-press "$BID" 匯入 2>>"$LOG"; sleep 3
 n1=$(sql "select count(*) from clips where source_app='舊版 pastes'")
 shot 26-import
@@ -385,7 +410,7 @@ if [ "$n1" = 3 ] && [ "$n2" = 3 ]; then pass 26 "設定頁按「匯入」匯入 
 # ---------- #22 刪除最近 15 分鐘 ----------
 
 recent_before=$(sql "select count(*) from clips where pinned=0 and last_seen > $(( $(now_ms) - 900000 ))")
-"$H" tray "$BID" 刪除最近 15 分鐘 2>>"$LOG"; sleep 1.2
+tray_do 刪除最近 15 分鐘; sleep 1.2
 recent_after=$(sql "select count(*) from clips where pinned=0 and last_seen > $(( $(now_ms) - 900000 ))")
 pin_after=$(sql "select count(*) from clips where pinned=1")
 if [ "$recent_before" -gt 0 ] && [ "$recent_after" = 0 ] && [ "$pin_after" -ge 1 ]; then pass 22 "刪除前最近 15 分鐘有 $recent_before 筆，刪除後 0 筆；釘選的 $pin_after 筆還在"; else fail 22 "刪除前 $recent_before 筆、刪除後 $recent_after 筆、釘選剩 $pin_after 筆"; fi

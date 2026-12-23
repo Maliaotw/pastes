@@ -76,7 +76,9 @@ panel_wait() { # shown|hidden
   return 1
 }
 open_panel() { key shift+cmd+v; panel_wait shown && sleep 0.35; }
-te_front() { "$H" activate "$TE"; sleep 0.3; [ "$("$H" frontmost)" = "$TE" ]; }
+# 從指令列把別的 App 切到前景：macOS 14 起背景程式呼叫 activate 會被拒絕，改用 open（LaunchServices）
+front_app() { open -b "$1"; for _ in $(seq 1 20); do [ "$("$H" frontmost)" = "$1" ] && return 0; sleep 0.15; done; "$H" activate "$1"; sleep 0.3; [ "$("$H" frontmost)" = "$1" ]; }
+te_front() { open -a TextEdit "$OUT/work/target.rtf"; for _ in $(seq 1 20); do [ "$("$H" frontmost)" = "$TE" ] && break; sleep 0.15; done; sleep 0.3; [ "$("$H" frontmost)" = "$TE" ]; }
 te_clear() { te_front && key cmd+a && key delete; }
 te_text() { "$H" ax-text "$TE" 2>>"$LOG"; }
 start_app() {
@@ -169,7 +171,7 @@ fi
 
 # ---------- 擷取：#3 到 #8 ----------
 
-open -a Terminal; sleep 2; "$H" activate com.apple.Terminal; sleep 0.5
+open -a Terminal; sleep 2; front_app com.apple.Terminal
 front=$("$H" frontmost)
 printf 'kubectl get pods' | pbcopy
 if id=$(wait_clip 'kubectl get pods'); then
@@ -180,12 +182,12 @@ osascript -e 'tell application "Terminal" to quit' >/dev/null 2>&1
 
 # 有格式的文字：先用 Safari，複製不到再用 TextEdit
 rich_src=""
-open -a Safari "$OUT/work/bold.html"; sleep 5; "$H" activate com.apple.Safari; sleep 1
+open -a Safari "$OUT/work/bold.html"; sleep 5; front_app com.apple.Safari
 key cmd+a; key cmd+c; sleep 1
 rid=$(sql "select id from clips where text like '%pastes-rich-text%' order by last_seen desc limit 1")
 [ -n "$rid" ] && rich_src=Safari
 if [ -z "$rid" ]; then
-  open -a TextEdit "$OUT/work/bold.rtf"; sleep 2; "$H" activate "$TE"; sleep 0.5
+  open -a TextEdit "$OUT/work/bold.rtf"; sleep 2
   key cmd+a; key cmd+c; sleep 1
   rid=$(sql "select id from clips where text like '%pastes-rich-text%' order by last_seen desc limit 1")
   [ -n "$rid" ] && rich_src=TextEdit
@@ -213,7 +215,7 @@ if [ -n "$iid" ]; then
   if [ -f "$bp" ]; then pass 6 "截圖到剪貼簿（screencapture -c，和 ⌃⇧⌘4 一樣寫入剪貼簿）→ 類型 image，原圖 ${bl% *} 存在 ~/.pastes/blobs"; else fail 6 "類型 image，但原圖檔不存在：$bl"; fi
 else fail 6 "截圖沒有記錄成圖片"; fi
 
-open -R "$OUT/work/finder-file.txt"; sleep 2.5; "$H" activate com.apple.finder; sleep 0.6
+open -R "$OUT/work/finder-file.txt"; sleep 2.5; front_app com.apple.finder
 key cmd+c; sleep 1.2
 fid=$(sql "select id from clips where kind='file' order by last_seen desc limit 1")
 fsrc="Finder ⌘C"
@@ -295,7 +297,7 @@ if [ "${med:--1}" -ge 0 ] 2>/dev/null && [ "$med" -le 150 ]; then pass 17 "送�
 c1=$(no_clip concealed-secret-xyz && echo ok)
 kc_note="沒測（找不到鑰匙圈存取）"
 if open -b com.apple.keychainaccess 2>>"$LOG"; then
-  sleep 3; "$H" activate com.apple.keychainaccess; sleep 0.5
+  sleep 3; front_app com.apple.keychainaccess
   if [ "$("$H" frontmost)" = com.apple.keychainaccess ]; then
     printf 'keychain-front-secret' | pbcopy
     if no_clip keychain-front-secret; then kc_note="鑰匙圈存取在前景時複製也沒記錄"; else kc_note="鑰匙圈存取在前景時複製「被記錄了」"; c1=""; fi

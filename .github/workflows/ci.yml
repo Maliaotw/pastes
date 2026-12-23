@@ -1,0 +1,42 @@
+# 推到 GitHub 後才會執行：Linux 跑全部測試，macOS 建置 .app 並上傳成 artifact。
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: 系統套件（Tauri 在 Linux 編譯需要）
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build --release -p pastes-core --bin pastes-cli
+      - run: python3 -m unittest scripts/test_pastes_daily.py -v
+        env: { PASTES_CLI: target/release/pastes-cli }
+      - run: target/release/pastes-cli bench 100000
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: cargo test --workspace
+      - run: npx tauri build --bundles app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pastes-macos-app
+          path: target/release/bundle/macos/pastes.app

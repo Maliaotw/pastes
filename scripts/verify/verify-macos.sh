@@ -87,7 +87,7 @@ te_front() { open -a TextEdit "$OUT/work/target.rtfd"; for _ in $(seq 1 20); do 
 te_clear() { te_front && key cmd+a && key delete; }
 te_text() { "$H" ax-text "$TE" 2>>"$LOG"; }
 start_app() {
-  open -a "$APP" --env PASTES_DEBUG_PANEL=1 ${PANEL_MODE:+--env PASTES_PANEL_MODE=$PANEL_MODE} --stdout "$OUT/app.log" --stderr "$OUT/app.err"
+  open -a "$APP" --env PASTES_DEBUG_PANEL=1 ${PANEL_MODE:+--env PASTES_PANEL_MODE=${PANEL_MODE%%+*}} ${PANEL_FOCUS:+--env PASTES_PANEL_FOCUS=$PANEL_FOCUS} --stdout "$OUT/app.log" --stderr "$OUT/app.err"
   for _ in $(seq 1 60); do pgrep -x pastes >/dev/null && break; sleep 0.25; done
   sleep 3
 }
@@ -317,28 +317,31 @@ te_front; open_panel; typ zzz; key esc; s1=$("$H" panel); shot 15-esc-once
 key esc; panel_wait hidden; s2=$("$H" panel); sleep 0.5; f=$("$H" frontmost)
 if [ "$s1" = shown ] && [ "$s2" = hidden ] && [ "$f" = "$TE" ]; then pass 15 "第一次 Esc 清空搜尋、面板還在；第二次收起，焦點回到 TextEdit"; else fail 15 "第一次後 ${s1}，第二次後 ${s2}，前景 $f"; fi
 
-# 三種面板做法各試一次（App 預設是 panel；join、move 是比較用），每種都重開 App
+# 四種面板做法各試一次，每種都重開 App。App 預設是 panel（non-activating NSPanel、不啟動 App）；
+# join、move、panel+app（NSPanel 但仍用 set_focus 啟動 App）是比較用
 te_front
 "$H" ax-fullscreen "$TE" 2>>"$LOG" || key ctrl+cmd+f
 sleep 3
 if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
   fs_ok=""; fs_note=""
-  for PANEL_MODE in join move panel; do
+  for PANEL_MODE in join move panel+app panel; do
+    PANEL_FOCUS=""; [ "$PANEL_MODE" = panel+app ] && PANEL_FOCUS=app
     stop_app; start_app; sleep 1
     front_app "$TE"; sleep 1
     : >>"$OUT/app.err"; mark=$(wc -l <"$OUT/app.err")
     key shift+cmd+v; sleep 1.2; fs=$("$H" panel); shot "16-fullscreen-$PANEL_MODE"
     typ fullscreen-typing; typed_now=$("$H" ax-focused "$BID" 2>/dev/null)
+    echo "$typed_now" | grep -q fullscreen-typing || typed_now=$("$H" ax-find "$BID" fullscreen-typing 2>/dev/null)
     st=$(tail -n +$((mark+1)) "$OUT/app.err" | grep -E '面板' | tr '\n' ' ')
     log "全螢幕・$PANEL_MODE：畫面上=$fs 輸入框=「$typed_now」狀態：$st"
     fs_note="$fs_note $PANEL_MODE=$fs"
-    [ "$fs" = shown ] && [ "$PANEL_MODE" = panel ] && fs_ok=yes
+    [ "$fs" = shown ] && [ "$PANEL_MODE" = panel ] && echo "$typed_now" | grep -q fullscreen-typing && fs_ok=yes
     key esc; key esc; sleep 0.6
   done
-  unset PANEL_MODE
+  unset PANEL_MODE PANEL_FOCUS
   stop_app; start_app
   front_app "$TE"; sleep 0.5; key ctrl+cmd+f; sleep 3
-  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面（App 預設的 non-activating 面板，截圖 16-fullscreen-panel；比較：$fs_note）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（$fs_note）"; fi
+  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面、可以直接打字搜尋（App 預設的 non-activating 面板，截圖 16-fullscreen-panel；四種做法比較：$fs_note）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（$fs_note）"; fi
 else shot 16-no-fullscreen; fail 16 "沒辦法把 TextEdit 切成全螢幕（AX 與 ⌃⌘F 都試過）"; fi
 
 # ---------- 隱私：#18 到 #22 ----------

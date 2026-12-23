@@ -189,10 +189,21 @@ pub fn prepare_panel(win: &tauri::WebviewWindow) {
         Ok(_) => return eprintln!("[pastes] 面板沒有 NSWindow，全螢幕 App 上可能叫不出來"),
         Err(e) => return eprintln!("[pastes] 取不到面板的 NSWindow（{e}），全螢幕 App 上可能叫不出來"),
     };
-    let mode = std::env::var("PASTES_PANEL_MODE").unwrap_or_else(|_| "panel".into());
+    let mut mode = std::env::var("PASTES_PANEL_MODE").unwrap_or_else(|_| "panel".into());
     if mode == "panel" {
-        let cls = PastesPanel::class();
-        unsafe { object_setClass(ptr, (cls as *const objc2::runtime::AnyClass).cast()) };
+        // 換 class 只改物件的 isa，記憶體不動：新 class 的實例不能比原本大，否則 NSPanel 自己的欄位
+        // 會蓋到 tao 的 WindowState 或寫出範圍。不成立就退回 move。
+        // 換掉後 tao 的 TaoWindow 覆寫（sendEvent 拖曳、setStyleMask 縮放鍵、依 focusable 決定能否成為
+        // key window）不再生效；面板無邊框、不拖曳、不用 set_focusable，所以沒有影響。
+        let panel_cls = PastesPanel::class();
+        let cur = unsafe { object_getClass(ptr) };
+        let (new_size, cur_size) = unsafe { (class_getInstanceSize((panel_cls as *const objc2::runtime::AnyClass).cast()), class_getInstanceSize(cur)) };
+        if new_size <= cur_size {
+            unsafe { object_setClass(ptr, (panel_cls as *const objc2::runtime::AnyClass).cast()) };
+        } else {
+            eprintln!("[pastes] NSPanel 實例比原本的視窗大（{new_size} > {cur_size}），不換成 NSPanel，改用 move");
+            mode = "move".into();
+        }
     }
     let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
     let base = unsafe { ns.collectionBehavior() } & !(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::MoveToActiveSpace);
@@ -202,6 +213,9 @@ pub fn prepare_panel(win: &tauri::WebviewWindow) {
         ns.setLevel(K_CG_SCREEN_SAVER_WINDOW_LEVEL);
         if mode == "panel" {
             ns.setStyleMask(ns.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+            // NSPanel 預設 App 一失去 active 就自動藏起來；收起只交給我們自己的失焦處理
+            let panel: &NSPanel = &*(ptr.cast::<NSPanel>());
+            panel.setHidesOnDeactivate(false);
         }
     }
     eprintln!("[pastes] 面板模式 {mode}");
@@ -231,6 +245,28 @@ objc2::define_class!(
 #[link(name = "objc", kind = "dylib")]
 extern "C" {
     fn object_setClass(obj: *mut c_void, cls: *const c_void) -> *const c_void;
+    fn object_getClass(obj: *const c_void) -> *const c_void;
+    fn class_getInstanceSize(cls: *const c_void) -> usize;
+}
+
+/// 面板現在是不是 non-activating NSPanel（叫出時不用啟動整個 App）。
+pub fn panel_is_nonactivating(win: &tauri::WebviewWindow) -> bool {
+    let Ok(ptr) = win.ns_window() else { return false };
+    if ptr.is_null() {
+        return false;
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    unsafe { ns.styleMask() }.contains(NSWindowStyleMask::NonactivatingPanel)
+}
+
+/// 讓面板成為 key window 並放到最前面，不啟動整個 App（Spotlight 的做法）。
+pub fn make_key_without_activating(win: &tauri::WebviewWindow) {
+    let Ok(ptr) = win.ns_window() else { return };
+    if ptr.is_null() {
+        return;
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    unsafe { ns.makeKeyAndOrderFront(None) };
 }
 
 const K_CG_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;

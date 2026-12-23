@@ -134,7 +134,13 @@ pub fn toggle_panel(app: &AppHandle) {
     }
     center_on_cursor_monitor(&panel);
     let _ = panel.show();
-    let _ = panel.set_focus();
+    // non-activating 面板不要用 set_focus：tao 的 set_focus 會 activateIgnoringOtherApps，整個 App 搶到前景，
+    // 全螢幕 App 就失去 active。PASTES_PANEL_FOCUS=app 可切回舊做法比較。
+    if platform::panel_is_nonactivating(&panel) && std::env::var("PASTES_PANEL_FOCUS").as_deref() != Ok("app") {
+        platform::make_key_without_activating(&panel);
+    } else {
+        let _ = panel.set_focus();
+    }
     if std::env::var_os("PASTES_DEBUG_PANEL").is_some() {
         eprintln!("[pastes] 面板顯示後：{}", platform::panel_state(&panel));
         let p2 = panel.clone();

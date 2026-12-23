@@ -25,6 +25,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import Vision
 
 func die(_ msg: String) -> Never {
     FileHandle.standardError.write((msg + "\n").data(using: .utf8)!)
@@ -275,6 +276,48 @@ func actionNames(_ el: AXUIElement) -> [String] {
     return (names as? [String]) ?? []
 }
 
+// ---------- 看畫面上的字（Vision OCR）：網頁裡的元素輔助使用樹抓不到時用 ----------
+
+struct OCRHit { let text: String; let center: CGPoint }
+
+func ocrScreen() -> [OCRHit] {
+    let path = "/tmp/axhelper-ocr.png"
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    p.arguments = ["-x", "-m", path]
+    try? p.run()
+    p.waitUntilExit()
+    guard let img = NSImage(contentsOfFile: path), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.recognitionLanguages = ["zh-Hant", "en-US"]
+    req.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: cg).perform([req])
+    // 螢幕座標（點）：截圖是像素，Vision 的框是 0–1、原點在左下
+    let screen = NSScreen.main?.frame.size ?? CGSize(width: cg.width, height: cg.height)
+    return (req.results ?? []).compactMap { o in
+        guard let t = o.topCandidates(1).first?.string else { return nil }
+        let b = o.boundingBox
+        return OCRHit(text: t, center: CGPoint(x: b.midX * screen.width, y: (1 - b.midY) * screen.height))
+    }
+}
+
+func squash(_ s: String) -> String { s.replacingOccurrences(of: " ", with: "") }
+
+func ocrFind(_ needle: String) -> OCRHit? {
+    let n = squash(needle)
+    return ocrScreen().first { squash($0.text).contains(n) }
+}
+
+/// 輔助使用的查詢：WebKit 的樹是第一次被問才開始建，所以前幾次可能是空的，重試幾次。
+func retry<T>(_ times: Int = 10, _ f: () -> T?) -> T? {
+    for i in 0..<times {
+        if let v = f() { return v }
+        if i < times - 1 { usleep(400_000) }
+    }
+    return nil
+}
+
 // ---------- 指令 ----------
 
 switch cmd {
@@ -361,10 +404,18 @@ case "ax-bold":
     print(fonts.sorted().joined(separator: ","))
     exit(fonts.contains { $0.localizedCaseInsensitiveContains("bold") } ? 0 : 3)
 case "ax-press":
-    exit(pressButton(rest[0], rest.dropFirst().joined(separator: " ")) ? 0 : 4)
+    // 先用輔助使用 API 按；網頁按鈕抓不到時，用 OCR 找到畫面上的字再用滑鼠點
+    let want = rest.dropFirst().joined(separator: " ")
+    if retry({ pressButton(rest[0], want) ? true : nil }) != nil { exit(0) }
+    if let h = ocrFind(want) { click(Double(h.center.x), Double(h.center.y)); print("（用 OCR 點了「\(h.text)」）"); exit(0) }
+    exit(4)
 case "ax-find":
-    if let h = findText(rest[0], rest.dropFirst().joined(separator: " ")) { print(h); exit(0) }
+    let want = rest.dropFirst().joined(separator: " ")
+    if let h = retry({ findText(rest[0], want) }) { print(h); exit(0) }
+    if let h = ocrFind(want) { print("（OCR）\(h.text)"); exit(0) }
     exit(5)
+case "ocr":
+    for h in ocrScreen() { print("\(Int(h.center.x)),\(Int(h.center.y))\t\(h.text)") }
 case "ax-dump":
     for r in roots(rest.first ?? "tw.maliao.pastes") {
         _ = walk(r) { el in

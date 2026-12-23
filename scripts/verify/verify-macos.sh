@@ -87,7 +87,7 @@ te_front() { open -a TextEdit "$OUT/work/target.rtfd"; for _ in $(seq 1 20); do 
 te_clear() { te_front && key cmd+a && key delete; }
 te_text() { "$H" ax-text "$TE" 2>>"$LOG"; }
 start_app() {
-  open -a "$APP" --stdout "$OUT/app.log" --stderr "$OUT/app.err"
+  open -a "$APP" --env PASTES_DEBUG_PANEL=1 --stdout "$OUT/app.log" --stderr "$OUT/app.err"
   for _ in $(seq 1 60); do pgrep -x pastes >/dev/null && break; sleep 0.25; done
   sleep 3
 }
@@ -321,7 +321,8 @@ te_front
 "$H" ax-fullscreen "$TE" 2>>"$LOG" || key ctrl+cmd+f
 sleep 3
 if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
-  key shift+cmd+v; sleep 1.2; fs=$("$H" panel); shot 16-fullscreen; log "全螢幕時 pastes 的視窗：$("$H" windows pastes | tr '\n' ' ')"
+  : >>"$OUT/app.err"; mark=$(wc -l <"$OUT/app.err")
+  key shift+cmd+v; sleep 1.2; fs=$("$H" panel); shot 16-fullscreen; log "全螢幕時面板的狀態：$(tail -n +$((mark+1)) "$OUT/app.err" | tr '\n' ' ')"; log "全螢幕時 pastes 的視窗：$("$H" windows pastes | tr '\n' ' ')"
   key esc; key esc; sleep 0.5; key ctrl+cmd+f; sleep 3
   if [ "$fs" = shown ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面（截圖 16）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（可能是 tauri #9557）"; fi
 else shot 16-no-fullscreen; fail 16 "沒辦法把 TextEdit 切成全螢幕（AX 與 ⌃⌘F 都試過）"; fi

@@ -27,7 +27,8 @@ jobs:
       - run: target/release/pastes-cli bench 100000
 
   macos:
-    runs-on: macos-14
+    # GitHub 已不提供 macos-14，第一期的 macOS 建置因此從沒跑過
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -35,6 +36,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: cargo test --workspace
+      - run: cargo clippy -p pastes --all-targets -- -D warnings
       - run: npx tauri build --bundles app
       - uses: actions/upload-artifact@v4
         with:

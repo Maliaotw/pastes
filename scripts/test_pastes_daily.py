@@ -34,14 +34,24 @@ def find_cli() -> str | None:
 
 class FakeOllama(http.server.BaseHTTPRequestHandler):
     prompts: list[dict] = []
+    # 模擬 7B 模型常見的問題：直接總結時大部分要點沒寫來源編號
+    sloppy = False
 
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOllama.prompts.append(body)
         user = body["messages"][-1]["content"]
-        ids = [tok.split("]")[0] for tok in user.split("[#")[1:]]
-        cites = "".join(f"[#{i}]" for i in ids[:2])
-        answer = f"## 今天做了什麼\n- 重啟服務並查訂單 {cites}\n## 重要片段\n- 無\n## 待辦或未完成\n無"
+        if "[C" in user:
+            groups = [tok.split("]")[0] for tok in user.split("[C")[1:]]
+            answer = (f"## 今天做了什麼\n- 重啟服務 [C{groups[0]}]\n- 查訂單 [C{groups[-1]}]\n- 不存在的群 [C99]\n"
+                      "## 重要片段\n- 無\n## 待辦或未完成\n無")
+        else:
+            ids = [tok.split("]")[0] for tok in user.split("[#")[1:]]
+            cites = "".join(f"[#{i}]" for i in ids[:2])
+            if FakeOllama.sloppy:
+                answer = f"## 今天做了什麼\n- 重啟服務 {cites}\n- 查訂單\n- 開會\n## 重要片段\n- 無\n## 待辦或未完成\n無"
+            else:
+                answer = f"## 今天做了什麼\n- 重啟服務並查訂單 {cites}\n## 重要片段\n- 無\n## 待辦或未完成\n無"
         data = json.dumps({"message": {"role": "assistant", "content": answer}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -66,6 +76,16 @@ class RulesTest(unittest.TestCase):
         self.assertIn("1234567890123", text)
         self.assertEqual(n, 2)
 
+    def test_citation_rate_and_clusters(self):
+        import datetime as dt
+        md = "## 今天做了什麼\n- a [#1]\n- b\n1. c [#2, #3]\n## 重要片段\n- 無\n## 待辦或未完成\n- d [#4]\n"
+        self.assertEqual(pd.citation_rate(md), (2, 3))
+        t = dt.datetime(2026, 12, 23, 9, 0)
+        mk = lambda pk, mins, app: pd.Item(pk=pk, when=t + dt.timedelta(minutes=mins), app=app, title="", text=str(pk))
+        cl = pd.make_clusters([mk(1, 0, "iTerm2"), mk(2, 5, "iTerm2"), mk(3, 40, "iTerm2"), mk(4, 41, "Slack")])
+        self.assertEqual([[i.pk for i in c.items] for c in cl], [[1, 2], [3], [4]])
+        self.assertEqual(pd.expand_clusters("- x [C1][C3]\n- y [C9]", cl), "- x [#1][#2][#4]\n- y ")
+
     def test_app_name(self):
         self.assertEqual(pd.app_name("com.googlecode.iterm2"), "iterm2")
         self.assertEqual(pd.app_name("VS Code"), "VS Code")
@@ -86,6 +106,7 @@ class PastesSourceTest(unittest.TestCase):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         FakeOllama.prompts = []
+        FakeOllama.sloppy = False
 
     def tearDown(self):
         self.server.shutdown()
@@ -134,6 +155,42 @@ class PastesSourceTest(unittest.TestCase):
         status = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertEqual(status["status"], "error")
         self.assertIn("Ollama", status["message"])
+
+    def test_no_summary_apps_are_left_out(self):
+        import datetime as dt
+        import sqlite3
+        db = self.home / "pastes.sqlite"
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE clips SET source_app = 'LINE' WHERE text LIKE 'SELECT%'")
+            conn.execute("INSERT INTO settings(key, value) VALUES('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                         (json.dumps({"no_summary_apps": ["line"]}),))
+        r = self.run_script("--date", dt.date.today().isoformat())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        status = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(status["clip_count"], 2)
+        self.assertEqual(status["hidden"], 1)
+        self.assertNotIn("SELECT", FakeOllama.prompts[0]["messages"][-1]["content"])
+        self.assertIn("1 筆來自不總結的 App", Path(status["path"]).read_text(encoding="utf-8"))
+
+    def test_auto_falls_back_to_clusters(self):
+        import datetime as dt
+        FakeOllama.sloppy = True
+        r = self.run_script("--date", dt.date.today().isoformat())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        status = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(status["strategy"], "cluster", r.stderr)
+        self.assertEqual(len(FakeOllama.prompts), 2, "直接總結一次，分群後再一次")
+        self.assertIn("[C1]", FakeOllama.prompts[1]["messages"][-1]["content"])
+        md = Path(status["path"]).read_text(encoding="utf-8")
+        self.assertNotIn("[C", md, "群編號要換回原始紀錄的編號")
+        self.assertIn("[#1]", md)
+        self.assertEqual((status["cited"], status["points"]), (2, 3))
+        self.assertIn("先分群再總結", md)
+        # direct 不會改用分群
+        FakeOllama.prompts = []
+        r = self.run_script("--date", dt.date.today().isoformat(), "--strategy", "direct")
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["strategy"], "direct")
+        self.assertEqual(len(FakeOllama.prompts), 1)
 
     def test_wrong_db(self):
         r = self.run_script("--date", "2026-12-23", "--db", str(self.tmp / "nope.sqlite"))

@@ -333,7 +333,7 @@ if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
     typ fullscreen-typing; typed_now=$("$H" ax-focused "$BID" 2>/dev/null)
     echo "$typed_now" | grep -q fullscreen-typing || typed_now=$("$H" ax-find "$BID" fullscreen-typing 2>/dev/null)
     st=$(tail -n +$((mark+1)) "$OUT/app.err" | grep -E '面板' | tr '\n' ' ')
-    log "全螢幕・$PANEL_MODE：畫面上=$fs 輸入框=「$typed_now」狀態：$st"
+    log "全螢幕・${PANEL_MODE}：畫面上=$fs 輸入框=「${typed_now}」狀態：$st"
     fs_note="$fs_note $PANEL_MODE=$fs"
     [ "$fs" = shown ] && [ "$PANEL_MODE" = panel ] && echo "$typed_now" | grep -q fullscreen-typing && fs_ok=yes
     key esc; key esc; sleep 0.6
@@ -341,7 +341,7 @@ if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
   unset PANEL_MODE PANEL_FOCUS
   stop_app; start_app
   front_app "$TE"; sleep 0.5; key ctrl+cmd+f; sleep 3
-  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面、可以直接打字搜尋（App 預設的 non-activating 面板，截圖 16-fullscreen-panel；四種做法比較：$fs_note）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（$fs_note）"; fi
+  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面、可以直接打字搜尋（App 預設的 non-activating 面板，截圖 16-fullscreen-panel；四種做法比較：${fs_note}）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（${fs_note}）"; fi
 else shot 16-no-fullscreen; fail 16 "沒辦法把 TextEdit 切成全螢幕（AX 與 ⌃⌘F 都試過）"; fi
 
 # ---------- 隱私：#18 到 #22 ----------

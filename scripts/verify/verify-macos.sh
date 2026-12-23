@@ -165,7 +165,7 @@ if pgrep -x pastes >/dev/null; then
   "$H" tray-dump "$BID" >"$OUT/tray-dump.txt" 2>&1; log "選單列 AX 樹：$(head -c 1500 "$OUT/tray-dump.txt" | tr '\n' ' ')"
   "$H" tray-keys "$BID" 2>>"$LOG"; sleep 0.8; shot 01-tray-menu; key esc
   if [ "$policy" = accessory ] && { echo "$titles" | grep -q "記錄中" || [ -n "$icon" ]; }; then
-    pass 1 "建置成功（含 .dmg）；App 啟動後選單列有 pastes 圖示（位置 ${icon}${titles:+，選單第一行「${titles%%|*}」}，截圖 01）；activationPolicy=accessory，Dock 沒有圖示"
+    pass 1 "建置成功（.dmg：$(cat "$ROOT/verify-out-dmg.txt" 2>/dev/null | tail -1 | sed 's/dmg=//' || echo 沒打包)）；App 啟動後選單列有 pastes 圖示（位置 ${icon}${titles:+，選單第一行「${titles%%|*}」}，截圖 01）；activationPolicy=accessory，Dock 沒有圖示"
   else
     fail 1 "activationPolicy=${policy}；選單項目：$titles"
   fi

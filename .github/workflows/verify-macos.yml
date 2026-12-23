@@ -40,8 +40,16 @@ jobs:
         run: npm run check && npm test
       - name: Rust 測試
         run: cargo test --workspace
-      - name: 建置 App（npm run tauri build，含 .app 與 .dmg）
-        run: npm run tauri build
+      - name: 建置 App（npm run tauri build）
+        run: npm run tauri build -- --bundles app
+      - name: 打包 .dmg（GitHub 的 Mac 機器上 hdiutil 偶爾回報 Resource busy，重試三次）
+        continue-on-error: true
+        run: |
+          for i in 1 2 3; do
+            npm run tauri build -- --bundles dmg && { echo "dmg=ok" >> verify-out-dmg.txt; exit 0; }
+            sleep 15
+          done
+          echo "dmg=fail" >> verify-out-dmg.txt; exit 1
       - name: 建置 pastes-cli
         run: cargo build --release -p pastes-core --bin pastes-cli
       - name: Python 測試

@@ -111,6 +111,8 @@ class PastesSourceTest(unittest.TestCase):
         self.assertIn("[#1]", prompt)
         self.assertNotIn("sk-proj", prompt, "送給模型前要遮蔽")
         self.assertIn("編號", FakeOllama.prompts[0]["messages"][0]["content"])
+        # 輸出要有上限：小模型陷入重複時不能一直生成到逾時
+        self.assertLessEqual(FakeOllama.prompts[0]["options"]["num_predict"], 4096)
         md = Path(status["path"]).read_text(encoding="utf-8")
         self.assertIn("[#1]", md)
         self.assertIn("剪貼簿日報", md)

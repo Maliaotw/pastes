@@ -306,7 +306,12 @@ def fail(msg: str) -> None:
     sys.exit(msg)
 
 
-def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None = None, timeout: int = 600) -> str:
+# 一份日報用不到這麼多字。小模型偶爾會陷入重複，沒有上限時會一直生成到逾時（CI 上 0.5B 模型生成了九千多個 token、跑了十分鐘）。
+MAX_OUTPUT_TOKENS = 2048
+
+
+def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None = None, timeout: int = 600,
+                max_tokens: int = MAX_OUTPUT_TOKENS) -> str:
     msg = {"role": "user", "content": prompt}
     if images:
         msg["images"] = images
@@ -314,7 +319,7 @@ def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None =
         "model": model,
         "stream": False,
         "messages": [{"role": "system", "content": system}, msg],
-        "options": {"num_ctx": 16384, "temperature": 0.3},
+        "options": {"num_ctx": 16384, "temperature": 0.3, "num_predict": max_tokens, "repeat_penalty": 1.15},
     }
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -375,7 +380,7 @@ def describe_images(items: list[Item], model: str, limit: int) -> list[str]:
                                    capture_output=True)
                 img = (out if out.exists() else src).read_bytes()
             desc = ollama_chat(model, "用一句繁體中文描述這張截圖的內容（是什麼畫面、在做什麼）。", "你是看圖助理。",
-                               images=[base64.b64encode(img).decode()], timeout=300)
+                               images=[base64.b64encode(img).decode()], timeout=300, max_tokens=200)
             notes.append(f"[#{it.pk}] [{it.when.strftime('%H:%M')}] ({app_name(it.app)}) 圖片內容：{desc}")
     return notes
 

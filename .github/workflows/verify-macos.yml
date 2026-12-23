@@ -6,6 +6,9 @@ name: verify-macos
 on:
   push:
   workflow_dispatch:
+concurrency:
+  group: verify-macos-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:

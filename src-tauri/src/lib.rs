@@ -222,26 +222,58 @@ fn start_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let interval = if cfg!(target_os = "macos") { Duration::from_millis(250) } else { Duration::from_millis(800) };
         let mut last = platform::change_count();
+        // 讀到空的剪貼簿時，同一個 changeCount 再讀幾次：別的 App 寫入是「先清空（changeCount 加一）、再寫內容」，
+        // 監看剛好落在中間會讀到空的，內容寫好後 changeCount 不會再變，不重讀這次複製就整個漏掉
+        // （CI 的 macos-26 漏記過一筆 pbcopy）。
+        let mut retry_until: Option<std::time::Instant> = None;
         loop {
             std::thread::sleep(interval);
             let cc = platform::change_count();
             if cc == last {
+                match retry_until {
+                    Some(t) if std::time::Instant::now() < t => {
+                        if capture_once(&app, cc) != Captured::Empty {
+                            retry_until = None;
+                        }
+                    }
+                    Some(_) => retry_until = None,
+                    None => {}
+                }
                 continue;
             }
             last = cc;
-            capture_once(&app, cc);
+            retry_until = match capture_once(&app, cc) {
+                Captured::Empty => Some(std::time::Instant::now() + EMPTY_RETRY),
+                _ => None,
+            };
         }
     });
 }
 
-fn capture_once(app: &AppHandle, cc: i64) {
+/// 讀到空剪貼簿後重讀的時間。
+const EMPTY_RETRY: Duration = Duration::from_secs(2);
+
+#[derive(PartialEq, Eq, Debug)]
+enum Captured {
+    /// 處理完（記錄、或依隱私規則略過、或是自己寫的）
+    Done,
+    /// 剪貼簿是空的（可能是別的 App 清空後還沒寫入），之後再讀一次
+    Empty,
+}
+
+fn capture_once(app: &AppHandle, cc: i64) -> Captured {
     let state = app.state::<AppState>();
     if state.rt().self_change == cc {
-        return;
+        return Captured::Done;
     }
     let mut cap = platform::read_capture();
     if cap.types.iter().any(|t| t == "tw.maliao.pastes.self") {
-        return;
+        return Captured::Done;
+    }
+    // 機密格式不讀內容，cap 看起來是空的，但要交給隱私判斷，不算「空」
+    let concealed = cap.types.iter().any(|t| pastes_core::privacy::CONCEALED_TYPES.iter().any(|c| c.eq_ignore_ascii_case(t)));
+    if cap.is_empty() && !concealed {
+        return Captured::Empty;
     }
     if let Some(front) = platform::frontmost() {
         cap.source = if front.is_self { pastes_core::AppInfo { bundle_id: Some(platform::SELF_BUNDLE.into()), name: Some("pastes".into()) } } else { front.app };
@@ -266,7 +298,7 @@ fn capture_once(app: &AppHandle, cc: i64) {
         tray::refresh(app);
     }
     if decision != Decision::Record {
-        return;
+        return Captured::Done;
     }
     let result = state.store().record(&cap, settings.max_image_mb as usize * 1_048_576);
     match result {
@@ -285,6 +317,7 @@ fn capture_once(app: &AppHandle, cc: i64) {
             eprintln!("[pastes] 記錄失敗：{e:#}");
         }
     }
+    Captured::Done
 }
 
 /// 圖片文字辨識的背景工作：一次做幾張，新的先做；沒事時每 10 秒看一次（有新圖片會立刻醒來）。

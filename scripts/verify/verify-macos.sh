@@ -405,7 +405,8 @@ if "$H" ax-press "$BID" 現在產生 2>>"$LOG" || "$H" ax-press "$BID" 重新產
 fi
 st=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")
 sleep 2; shot 23b-summary-done
-cite=$("$H" ax-press "$BID" " 筆" 2>>"$LOG" && echo ok); sleep 1; shot 23c-sources
+# 第二期起標題旁多了「在時間軸看這天的 N 筆」，先找來源按鈕的說明文字，免得按到它跳去時間軸
+cite=$({ "$H" ax-press "$BID" 這一點根據的 2>>"$LOG" || "$H" ax-press "$BID" " 筆" 2>>"$LOG"; } && echo ok); sleep 1; shot 23c-sources
 log "Ollama 日誌最後幾行："; tail -5 "$OUT/ollama.log" 2>/dev/null | tee -a "$LOG"
 log "日報：${st}；檔案：$(ls -l "$OUTMD" 2>&1)"
 cp "$OUTMD" "$OUT/summary-$TODAY.md" 2>/dev/null
@@ -414,6 +415,7 @@ if [ -s "$OUTMD" ] && echo "$st" | grep -q '^ok'; then
 else fail 23 "日報狀態「${st}」，檔案 $( [ -f "$OUTMD" ] && echo 有 || echo 沒有 )"; fi
 
 pkill -x ollama 2>/dev/null; pkill -f "ollama serve" 2>/dev/null; sleep 2
+"$H" ax-press "$BID" 每日總結 2>>"$LOG"; sleep 1  # 確定還在每日總結頁
 "$H" ax-press "$BID" 重新產生 2>>"$LOG" || "$H" ax-press "$BID" 現在產生 2>>"$LOG"
 err=""
 for _ in $(seq 1 45); do err=$("$H" ax-find "$BID" 連不到 Ollama 2>>"$LOG") && break; sleep 2; done

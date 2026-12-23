@@ -187,7 +187,7 @@ launchctl unload ~/Library/LaunchAgents/local.pastes-daily.plist
 `scripts/verify/verify-local.sh` 已經在 Mac 上自動驗過擷取、隱私、暫停與忽略、圖片文字辨識、截圖判斷、全螢幕上的面板與釘圖、匯入匯出、搜尋效能（見 [docs/stability.md](docs/stability.md)）。剩下要真的按鍵、授權、用眼睛看的，照順序做，大約 10 分鐘：
 
 1. **換成新版**：選單列 pastes →「結束」，把 `target/release/bundle/macos/pastes.app` 拖進「應用程式」取代舊的，再打開。
-2. **授權與貼上**：⇧⌘V 叫出面板（感覺一下有沒有延遲）→ 按「給權限」→ 在系統設定打開 pastes → 回到備忘錄，⇧⌘V、↓、↵，倒數第二筆貼進去。換過新版後權限開著卻沒效果時，在輔助使用清單裡把 pastes 移除再加回。
+2. **授權與貼上**：⇧⌘V 叫出面板（感覺一下有沒有延遲）→ 按「給權限」→ 在系統設定打開 pastes → 回到備忘錄，⇧⌘V、↓、↵，倒數第二筆貼進去。在面板搜尋框用注音（或拼音）打幾個字：選字窗看得到、沒被面板蓋住。換過新版後權限開著卻沒效果時，在輔助使用清單裡把 pastes 移除再加回。
 3. **截圖**：⌃⇧⌘4 框一段有中文字的畫面 → ⇧⌘V：縮圖標「截」；幾秒後搜尋截圖裡的一個詞，找得到。
 4. **全螢幕**：把 VS Code（或任何 App）切成全螢幕 → ⇧⌘V 出現面板 → 選那張截圖按 ⌘T：釘圖出現在全螢幕畫面上；拖曳、滾輪縮放、雙擊關閉。
 5. **釘選分組的滑鼠拖曳**：主視窗 ⌘3 新增一個分組，用滑鼠把一個釘選拖進去。
@@ -312,7 +312,7 @@ cargo run --release -p pastes-core --bin pastes-cli -- bench 100000
 
 `pastes-cli` 也可以 `import`、`stats`、`add`、`add-image 圖片 [--shot]`（驗證用）、`days`（有紀錄的日子）、`export [日期] [--json] [--raw]`，加 `--home 資料夾` 指定資料位置。
 
-`scripts/verify/verify-local.sh` 在自己的 Mac 上跑驗收（先 `npm run tauri build -- --bundles app` 與 `cargo build --release -p pastes-core --bin pastes-cli`）。不需要輔助使用權限：資料放暫存資料夾（`PASTES_HOME`），用具名剪貼簿（`PASTES_PASTEBOARD`），用 App 的驗證通道（`PASTES_VERIFY_CMDS`，見 `src-tauri/src/verify.rs`）代替快捷鍵與選單列，用短暫執行的測試 App 模擬截圖程式（`PASTES_SCREENSHOT_BUNDLES`）。全螢幕那兩項會開一個測試視窗切成全螢幕約 10 秒；你正在用別的 App 時 macOS 不讓它到前景，這兩項記成 skip。`scripts/verify/verify-macos.sh` 會改系統權限資料庫、清掉 `~/.pastes`，只在 GitHub 的 macOS 機器上跑。
+`scripts/verify/verify-local.sh` 在自己的 Mac 上跑驗收（先 `npm run tauri build -- --bundles app` 與 `cargo build --release -p pastes-core --bin pastes-cli`）。不需要輔助使用權限：資料放暫存資料夾（`PASTES_HOME`），用具名剪貼簿（`PASTES_PASTEBOARD`），用 App 的驗證通道（`PASTES_VERIFY_CMDS`，見 `src-tauri/src/verify.rs`）代替快捷鍵與選單列，用短暫執行的測試 App 模擬截圖程式（`PASTES_SCREENSHOT_BUNDLES`）。全螢幕那兩項會開一個測試視窗切成全螢幕約 10 秒；你正在用別的 App 時 macOS 不讓它到前景，這兩項記成 skip。設 `PASTES_V1_CLI` 指向第一期（commit 22b49ea）建出來的 pastes-cli 時，多跑一項「第一期資料庫升級」。`scripts/verify/verify-macos.sh` 會改系統權限資料庫、清掉 `~/.pastes`，只在 GitHub 的 macOS 機器上跑。
 
 `scripts/verify/verify_linux.py` 在 Linux 虛擬螢幕上實際開 App、用 xclip 複製文字與圖片，檢查第二期審查修掉的問題沒有回來（需要 Xvfb、xclip、ImageMagick、tesseract），結果寫成一份 Markdown。
 

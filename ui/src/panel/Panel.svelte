@@ -4,7 +4,8 @@
   import { keyToAction, clampIndex, type Action } from "../lib/keymap";
   import { highlight, searchTerms } from "../lib/highlight";
   import { relTime, clockTime, pauseText, bytes } from "../lib/format";
-  import { FILTERS, KIND_INFO, type Clip, type Filter, type PasteMode, type Status } from "../lib/types";
+  import { FILTERS, KIND_INFO, kindLabel, type Clip, type Filter, type PasteMode, type Status } from "../lib/types";
+  import { actionsFor, filterActions, type ActionId } from "../lib/actions";
 
   let query = $state("");
   let filter = $state<Filter>("all");
@@ -17,6 +18,13 @@
   let loaded = $state(false);
   let input: HTMLInputElement | undefined = $state();
   let listEl: HTMLDivElement | undefined = $state();
+  // 第二期：⌘K 動作選單、Space 大預覽、圖中文字顯示原文
+  let menuOpen = $state(false);
+  let menuQuery = $state("");
+  let menuSel = $state(0);
+  let menuInput: HTMLInputElement | undefined = $state();
+  let previewOpen = $state(false);
+  let ocrRevealed = $state<{ id: number; text: string } | null>(null);
 
   let seq = 0;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -25,6 +33,19 @@
   const terms = $derived(searchTerms(query));
   const pinnedCount = $derived(clips.filter((c) => c.pinned).length);
   const filtering = $derived(query.trim() !== "" || filter !== "all");
+  const menuItems = $derived(filterActions(actionsFor(current), menuQuery));
+
+  /** 第 i 列上方要不要顯示分組標題：釘選依分組分段，接著是「最近」。 */
+  function groupHeader(i: number): string | null {
+    const c = clips[i];
+    const prev = i > 0 ? clips[i - 1] : null;
+    if (c.pinned) {
+      if (prev && prev.pinned && prev.pin_group === c.pin_group) return null;
+      return c.pin_group_name ? `釘選 · ${c.pin_group_name}` : "釘選";
+    }
+    if (pinnedCount > 0 && (!prev || prev.pinned)) return "最近";
+    return null;
+  }
 
   async function load(q: string, f: Filter, keepSel: boolean) {
     const my = ++seq;
@@ -75,6 +96,9 @@
     filter = "all";
     sel = 0;
     revealed = null;
+    ocrRevealed = null;
+    menuOpen = false;
+    previewOpen = false;
     toast = "";
     await Promise.all([load("", "all", false), loadStatus()]);
     await tick();
@@ -142,14 +166,147 @@
       case "openMain":
         await api.openMain("summary");
         break;
+      case "preview":
+        if (current) previewOpen = !previewOpen;
+        break;
+      case "menu":
+        if (!current) break;
+        menuOpen = true;
+        menuQuery = "";
+        menuSel = 0;
+        await tick();
+        menuInput?.focus();
+        break;
+      case "pinScreen":
+        await pinScreen();
+        break;
     }
   }
 
+  async function pinScreen() {
+    const c = current;
+    if (!c) return;
+    if (c.kind !== "image") {
+      say("第二期只能把圖片釘到螢幕，文字和顏色在第三期加入");
+      return;
+    }
+    try {
+      await api.pinImage(c.id);
+    } catch (e) {
+      say(String(e));
+    }
+  }
+
+  function closeMenu() {
+    menuOpen = false;
+    input?.focus();
+  }
+
+  async function runAction(id: ActionId) {
+    const c = current;
+    const item = actionsFor(c).find((a) => a.id === id);
+    if (!c || !item) return;
+    if (item.disabled) {
+      say(item.disabled);
+      return;
+    }
+    closeMenu();
+    switch (id) {
+      case "paste":
+      case "plain":
+      case "copy":
+        await doPaste(id);
+        break;
+      case "pin":
+        await run({ type: "pin" });
+        break;
+      case "pinScreen":
+        await pinScreen();
+        break;
+      case "copyOcr":
+        try {
+          say(await api.copyOcr(c.id));
+        } catch (e) {
+          say(String(e));
+        }
+        break;
+      case "toggleShot":
+        await api.setShot(c.id, !c.shot);
+        say(c.shot ? "已取消截圖標記" : "已標成截圖");
+        await load(query, filter, true);
+        break;
+      case "showInMain": {
+        const d = new Date(c.last_seen);
+        const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        await api.openMain(`timeline:${date}:${c.id}`);
+        break;
+      }
+      case "delete":
+        await run({ type: "delete" });
+        break;
+    }
+  }
+
+  function onMenuKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    const n = menuItems.length;
+    if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k")) {
+      e.preventDefault();
+      closeMenu();
+    } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
+      e.preventDefault();
+      menuSel = n ? (menuSel + 1) % n : 0;
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
+      e.preventDefault();
+      menuSel = n ? (menuSel - 1 + n) % n : 0;
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const it = menuItems[clampIndex(menuSel, n)];
+      if (it) void runAction(it.id);
+    }
+  }
+
+  $effect(() => {
+    // 篩選字一變，選回第一項
+    void menuQuery;
+    menuSel = 0;
+  });
+
   function onKey(e: KeyboardEvent) {
-    const a = keyToAction(e);
+    // 大預覽開著時：Esc 先關預覽
+    if (previewOpen && e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      previewOpen = false;
+      return;
+    }
+    const a = keyToAction(e, query === "");
     if (!a) return;
     e.preventDefault();
     void run(a);
+  }
+
+  async function revealOcr(c: Clip) {
+    if (ocrRevealed?.id === c.id) {
+      ocrRevealed = null;
+      return;
+    }
+    const text = await api.revealOcr(c.id);
+    ocrRevealed = text === null ? null : { id: c.id, text };
+  }
+
+  function ocrNote(c: Clip): string {
+    switch (c.ocr_status) {
+      case null:
+        return status?.ocr_engine ? "正在辨識圖中文字…" : "這台電腦沒有可用的文字辨識";
+      case "empty":
+        return "圖裡沒有辨識出文字";
+      case "failed":
+        return "文字辨識失敗，可以在設定頁重新辨識";
+      case "skipped":
+        return "原圖超過大小上限或文字辨識已關閉，沒有辨識文字";
+      default:
+        return "";
+    }
   }
 
   async function reveal(c: Clip) {
@@ -258,8 +415,8 @@
         </div>
       {:else}
         {#each clips as c, i (c.id)}
-          {#if pinnedCount > 0 && (i === 0 || i === pinnedCount)}
-            <p class="group" role="presentation">{i === 0 ? "釘選" : "最近"}</p>
+          {#if groupHeader(i)}
+            <p class="group" role="presentation">{groupHeader(i)}</p>
           {/if}
           <div
             id={`opt-${c.id}`}
@@ -267,13 +424,16 @@
             role="option"
             tabindex="-1"
             aria-selected={current?.id === c.id}
-            aria-label={`${KIND_INFO[c.kind].label}，${rowTitle(c)}，${c.source_app ?? "未知來源"}，${relTime(c.last_seen)}`}
-            onclick={() => { sel = i; revealed = null; input?.focus(); }}
+            aria-label={`${kindLabel(c)}，${rowTitle(c)}，${c.source_app ?? "未知來源"}，${relTime(c.last_seen)}${c.pin_slot ? `，⌘${c.pin_slot} 直接貼上` : ""}`}
+            onclick={() => { sel = i; revealed = null; ocrRevealed = null; input?.focus(); }}
             ondblclick={() => { sel = i; void doPaste("paste"); }}
             onkeydown={onKey}
           >
             {#if c.kind === "image" && c.image}
-              <img class="thumb" src={fileSrc(c.image.thumb)} alt="" />
+              <span class="thumb-wrap">
+                <img class="thumb" src={fileSrc(c.image.thumb)} alt="" />
+                {#if c.shot}<span class="shot-dot" aria-hidden="true">截</span>{/if}
+              </span>
             {:else}
               <span class={`badge ${c.kind}`} aria-hidden="true">{c.redacted ? "密" : KIND_INFO[c.kind].badge}</span>
             {/if}
@@ -281,7 +441,7 @@
               <span class={["title", { "mono": c.kind === "code" }]}>
                 {#each highlight(rowTitle(c), terms) as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}
               </span>
-              <span class="meta">{KIND_INFO[c.kind].label} · {c.source_app ?? "未知來源"} · {relTime(c.last_seen)}{c.copy_count > 1 ? ` · ${c.copy_count} 次` : ""}</span>
+              <span class="meta">{kindLabel(c)} · {c.source_app ?? "未知來源"} · {relTime(c.last_seen)}{c.copy_count > 1 ? ` · ${c.copy_count} 次` : ""}</span>
             </span>
             {#if c.pin_slot}<span class="hk" aria-label={`⌘${c.pin_slot} 直接貼上`}>⌘{c.pin_slot}</span>{/if}
           </div>
@@ -292,7 +452,7 @@
     <div class="preview" aria-label="預覽">
       {#if current}
         <div class="phead">
-          <span class="plabel">{KIND_INFO[current.kind].label}{current.has_rich ? " · 含格式" : ""}</span>
+          <span class="plabel">{kindLabel(current)}{current.has_rich ? " · 含格式" : ""}</span>
           <span class="pmeta" title={clockTime(current.last_seen)}>{current.source_app ?? "未知來源"} · {relTime(current.last_seen)}</span>
         </div>
         <div class="pbody">
@@ -305,6 +465,15 @@
           {:else if current.kind === "image" && current.image}
             <img class="big-img" src={fileSrc(current.image.path ?? current.image.thumb)} alt={`剪貼簿圖片，${current.image.width} × ${current.image.height}，來自 ${current.source_app ?? "未知來源"}`} />
             <p class="small">{current.image.width} × {current.image.height}{current.image.bytes ? ` · ${bytes(current.image.bytes)}` : ""}{current.image.path ? "" : " · 原圖超過大小上限，只留縮圖"}</p>
+            <div class="ocr">
+              <p class="ocr-head">圖中文字{#if current.ocr_redacted}<span class="ocr-tag">已遮蔽</span>{/if}</p>
+              {#if current.ocr}
+                <pre>{ocrRevealed?.id === current.id ? ocrRevealed.text : current.ocr}</pre>
+                {#if current.ocr_redacted}<button type="button" class="btn" onclick={() => revealOcr(current!)}>{ocrRevealed?.id === current.id ? "隱藏" : "顯示原文"}</button>{/if}
+              {:else}
+                <p class="small">{ocrNote(current)}</p>
+              {/if}
+            </div>
           {:else if current.kind === "link"}
             <div class="card">
               <span class="strong">{domain(current.body)}</span>
@@ -328,6 +497,8 @@
           <button type="button" class="btn primary" onclick={() => doPaste("paste")}>貼上 ↵</button>
           <button type="button" class="btn" onclick={() => doPaste("plain")}>純文字 ⇧↵</button>
           <button type="button" class="btn" onclick={() => run({ type: "pin" })}>{current.pinned ? "取消釘選" : "釘選"} ⌘P</button>
+          {#if current.kind === "image"}<button type="button" class="btn" onclick={pinScreen}>釘到螢幕 ⌘T</button>{/if}
+          <button type="button" class="btn" onclick={() => run({ type: "menu" })}>更多 ⌘K</button>
           <button type="button" class="btn danger" onclick={() => run({ type: "delete" })} aria-label="刪除這一筆（⌘⌫）">刪除</button>
         </div>
       {:else}
@@ -337,8 +508,70 @@
   </div>
 
   <div class="foot" aria-hidden="true">
-    <span>↵ 貼上</span><span>⇧↵ 純文字</span><span>⌘↵ 只複製</span><span>Tab 換類型</span><span>⌘P 釘選</span><span>Esc 收起</span>
+    <span>↵ 貼上</span><span>⇧↵ 純文字</span><span>⌘K 動作</span><span>{query ? "⌘Y" : "Space"} 大預覽</span>{#if current?.kind === "image"}<span>⌘T 釘到螢幕</span>{/if}<span>⌘P 釘選</span><span>Esc 收起</span>
   </div>
+
+  {#if previewOpen && current}
+    <div class="big" role="dialog" aria-label="大預覽" aria-modal="false">
+      <div class="big-head">
+        <span class="plabel">{kindLabel(current)} · {current.source_app ?? "未知來源"} · {clockTime(current.last_seen)}</span>
+        <span class="small">{query ? "⌘Y" : "Space"} 或 Esc 關閉 · ↑↓ 換一筆</span>
+      </div>
+      <div class="big-body">
+        {#if current.kind === "image" && current.image}
+          <img src={fileSrc(current.image.path ?? current.image.thumb)} alt={`圖片 ${current.image.width} × ${current.image.height}`} />
+        {:else if current.redacted}
+          <pre class="mono">{revealed?.id === current.id ? revealed.text : current.body}</pre>
+        {:else if current.kind === "file"}
+          <pre class="mono">{current.files.join("\n")}</pre>
+        {:else if current.kind === "color"}
+          <div class="color-row"><span class="swatch big-swatch" style={`background:${current.body}`} aria-hidden="true"></span><span class="mono">{current.body}</span></div>
+        {:else}
+          <pre class={{ "mono": current.kind === "code" }}>{current.body}</pre>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if menuOpen && current}
+    <div class="menu-back" role="presentation" onclick={closeMenu}></div>
+    <div class="menu" role="dialog" aria-label="動作選單">
+      <label for="menu-q" class="sr-only">篩選動作</label>
+      <input
+        id="menu-q"
+        bind:this={menuInput}
+        bind:value={menuQuery}
+        onkeydown={onMenuKey}
+        placeholder="輸入動作名稱，↵ 執行，Esc 關閉"
+        autocomplete="off"
+        spellcheck="false"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="menu-list"
+        aria-activedescendant={menuItems.length ? `act-${menuItems[clampIndex(menuSel, menuItems.length)].id}` : undefined}
+      />
+      <div id="menu-list" role="listbox" aria-label="動作">
+        {#each menuItems as a, i (a.id)}
+          <div
+            id={`act-${a.id}`}
+            class={["act", { "on": i === clampIndex(menuSel, menuItems.length), "off": a.disabled, "danger": a.danger }]}
+            role="option"
+            tabindex="-1"
+            aria-selected={i === clampIndex(menuSel, menuItems.length)}
+            aria-disabled={a.disabled ? "true" : undefined}
+            onclick={() => runAction(a.id)}
+            onkeydown={onMenuKey}
+            onmousemove={() => (menuSel = i)}
+          >
+            <span>{a.label}{#if a.disabled}<span class="why">　{a.disabled}</span>{/if}</span>
+            {#if a.key}<span class="hk">{a.key}</span>{/if}
+          </div>
+        {:else}
+          <p class="small none-act">沒有符合的動作</p>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
   {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 </div>
@@ -360,7 +593,29 @@
   .row { display: flex; align-items: center; gap: 10px; border-radius: 8px; padding: 6px 8px; min-height: 44px; cursor: default; }
   .row:hover { background: var(--bg-muted); }
   .row.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-  .thumb { width: 26px; height: 26px; object-fit: cover; border-radius: 6px; flex: none; background: var(--bg-muted); }
+  .thumb { width: 26px; height: 26px; object-fit: cover; border-radius: 6px; flex: none; background: var(--bg-muted); display: block; }
+  .thumb-wrap { position: relative; flex: none; }
+  .shot-dot { position: absolute; right: -4px; bottom: -4px; font-size: 9px; font-weight: 700; line-height: 1; padding: 2px 3px; border-radius: 4px; background: var(--k-shot); color: var(--k-shot-fg); border: 1px solid var(--bg); }
+  .ocr { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; align-items: flex-start; }
+  .ocr pre { width: 100%; max-height: 120px; overflow: auto; font-size: 12.5px; }
+  .ocr-head { margin: 0; font-size: 12px; font-weight: 600; color: var(--fg-2); display: flex; gap: 6px; align-items: center; }
+  .ocr-tag { font-weight: 600; font-size: 11px; color: var(--warn-fg); background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 4px; padding: 0 5px; }
+  .big { position: absolute; inset: 0 0 34px 0; background: var(--bg); display: flex; flex-direction: column; z-index: 5; border-bottom: 1px solid var(--border); }
+  .big-head { display: flex; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .big-body { flex: 1; min-height: 0; overflow: auto; padding: 14px; display: flex; align-items: flex-start; justify-content: center; }
+  .big-body img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; border: 1px solid var(--border); }
+  .big-body pre { width: 100%; }
+  .big-swatch { width: 160px; height: 160px; }
+  .menu-back { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.18); z-index: 9; }
+  .menu { position: absolute; z-index: 10; top: 64px; left: 50%; transform: translateX(-50%); width: 380px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25); overflow: hidden; }
+  .menu input { width: 100%; border: 0; border-bottom: 1px solid var(--border); padding: 11px 14px; font-size: 14px; background: transparent; color: var(--fg); outline: none; font-family: inherit; }
+  #menu-list { padding: 6px; max-height: 320px; overflow-y: auto; }
+  .act { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 7px; font-size: 13px; min-height: 32px; cursor: default; }
+  .act.on { background: var(--accent-soft); color: var(--accent-text); }
+  .act.off { color: var(--fg-3); }
+  .act.danger:not(.off) { color: var(--danger); }
+  .why { font-size: 12px; color: var(--fg-3); }
+  .none-act { padding: 8px 10px; }
   .txt { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
   .title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta { font-size: 12px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

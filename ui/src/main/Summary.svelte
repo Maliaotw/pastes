@@ -1,11 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, on, inTauri } from "../lib/api";
-  import { renderMarkdown } from "../lib/markdown";
+  import { api, on, inTauri, fileSrc } from "../lib/api";
+  import { citationRate, renderMarkdown } from "../lib/markdown";
   import { clockTime, dateLabel, isoDate, shiftDate, relTime } from "../lib/format";
-  import { KIND_INFO, type Clip, type SummaryInfo } from "../lib/types";
+  import { KIND_INFO, kindLabel, type Clip, type SummaryInfo } from "../lib/types";
 
+  // 時間軸點「看這天的總結」會帶日期進來
+  let { initialDate = null, onShowDay }: { initialDate?: string | null; onShowDay?: (date: string, clip?: number) => void } = $props();
   let date = $state(isoDate(new Date()));
+  $effect(() => {
+    if (initialDate) date = initialDate;
+  });
   let info = $state<SummaryInfo | null>(null);
   let error = $state("");
   let running = $state(false);
@@ -17,6 +22,7 @@
 
   const today = $derived(isoDate(new Date()));
   const html = $derived(info?.markdown ? renderMarkdown(info.markdown) : "");
+  const rate = $derived(info?.markdown ? citationRate(info.markdown) : { cited: 0, total: 0 });
   const max = $derived(Math.max(1, ...(info?.hourly ?? [0])));
   const busiest = $derived(info ? info.hourly.indexOf(Math.max(...info.hourly)) : -1);
   const failed = $derived(info?.row?.status === "error" && !info?.markdown);
@@ -115,7 +121,9 @@
   <p class="meta">
     {info.clip_count} 筆紀錄
     {#if info.row?.created_at && info.markdown} · {info.row.model ?? info.model} 於 {clockTime(info.row.created_at)} 產生{/if}
+    {#if info.markdown && rate.total} · <span title="「今天做了什麼」與「重要片段」裡帶來源編號的要點；目標八成以上">{rate.cited}/{rate.total} 點有來源編號</span>{/if}
     · 日報檔案：<span class="mono">{info.path}</span>
+    {#if onShowDay && info.clip_count} · <button type="button" class="linkish" onclick={() => onShowDay!(date)}>在時間軸看這天的 {info.clip_count} 筆</button>{/if}
   </p>
 {/if}
 
@@ -154,8 +162,12 @@
           {/if}
           {#each sources as s (s.id)}
             <div class="src">
-              <span class={`badge ${s.kind}`} aria-hidden="true">{KIND_INFO[s.kind].badge}</span>
-              <span class="st">{s.kind === "image" ? `圖片 ${s.image?.width ?? ""}×${s.image?.height ?? ""}` : s.title}</span>
+              {#if s.kind === "image" && s.image}
+                <img class="sthumb" src={fileSrc(s.image.thumb)} alt="" />
+              {:else}
+                <span class={`badge ${s.kind}`} aria-hidden="true">{KIND_INFO[s.kind].badge}</span>
+              {/if}
+              <span class="st">{s.kind === "image" ? `${kindLabel(s)} ${s.image?.width ?? ""}×${s.image?.height ?? ""}${s.ocr ? `：${s.ocr.split("\n")[0]}` : ""}` : s.title}</span>
               <span class="sm">{relTime(s.last_seen)}</span>
             </div>
           {/each}
@@ -225,4 +237,6 @@
   .bar.peak { background: var(--accent); }
   .hl { font-size: 10px; color: var(--fg-3); height: 12px; }
   .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #111827; color: #fff; padding: 9px 16px; border-radius: 10px; font-size: 13px; }
+  .linkish { border: 0; background: none; padding: 0; color: var(--accent-text); text-decoration: underline; font-size: inherit; }
+  .sthumb { width: 26px; height: 26px; object-fit: cover; border-radius: 6px; flex: none; }
 </style>

@@ -29,6 +29,7 @@
   --k-image: #fce7f3; --k-image-fg: #9d174d;
   --k-file: #fef3c7; --k-file-fg: #92400e;
   --k-color: #f3e8ff; --k-color-fg: #6b21a8;
+  --k-shot: #ffe4e6; --k-shot-fg: #9f1239;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -40,7 +41,7 @@
     --fg-3: #b6bcc6;
     --border: #353b45;
     --border-strong: #4b5563;
-    --accent: #3b82f6;
+    --accent: #2563eb;
     --accent-soft: #1e3a5f;
     --accent-text: #93c5fd;
     --warn-bg: #3b2a17;
@@ -57,6 +58,7 @@
     --k-image: #831843; --k-image-fg: #fce7f3;
     --k-file: #78350f; --k-file-fg: #fef3c7;
     --k-color: #581c87; --k-color-fg: #f3e8ff;
+    --k-shot: #881337; --k-shot-fg: #ffe4e6;
   }
 }
 * { box-sizing: border-box; }
@@ -78,5 +80,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .badge.image { background: var(--k-image); color: var(--k-image-fg); }
 .badge.file { background: var(--k-file); color: var(--k-file-fg); }
 .badge.color { background: var(--k-color); color: var(--k-color-fg); }
+.badge.shot { background: var(--k-shot); color: var(--k-shot-fg); }
 mark { background: var(--hit); color: inherit; border-radius: 2px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

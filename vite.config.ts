@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { resolve } from "node:path";
 
-// 前端放在 ui/，兩個頁面：panel.html（快速面板）、main.html（主視窗）
+// 前端放在 ui/，三個頁面：panel.html（快速面板）、main.html（主視窗）、pin.html（釘到螢幕的圖）
 export default defineConfig({
   root: "ui",
   plugins: [svelte()],
@@ -16,6 +16,7 @@ export default defineConfig({
       input: {
         panel: resolve(__dirname, "ui/panel.html"),
         main: resolve(__dirname, "ui/main.html"),
+        pin: resolve(__dirname, "ui/pin.html"),
       },
     },
   },

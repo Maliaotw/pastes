@@ -88,3 +88,27 @@ export function renderMarkdown(md: string): string {
   closeList();
   return html.join("\n");
 }
+
+/**
+ * 日報要點帶來源編號的比例：「今天做了什麼」與「重要片段」底下的條列項目裡，有 [#編號] 的有幾點。
+ * 規格的目標是八成以上；低於這個比例，每晚腳本的 auto 模式會改用「先分群再總結」。
+ */
+export function citationRate(md: string): { cited: number; total: number } {
+  let section = "";
+  let cited = 0;
+  let total = 0;
+  for (const raw of md.split("\n")) {
+    const line = raw.trim();
+    const h = line.match(/^##\s+(.+)/);
+    if (h) {
+      section = h[1];
+      continue;
+    }
+    if (!/今天做了什麼|重要片段/.test(section)) continue;
+    if (!/^([-*]|\d+\.)\s+/.test(line)) continue;
+    if (/^([-*]|\d+\.)\s+無\s*$/.test(line)) continue;
+    total++;
+    if (citations(line).length) cited++;
+  }
+  return { cited, total };
+}

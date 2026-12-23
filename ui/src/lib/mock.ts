@@ -1,5 +1,5 @@
 // 瀏覽器示範模式用的假資料與假後端（只在 npm run dev 直接開網頁時使用）。
-import type { Clip, Kind, Settings, Status, SummaryInfo } from "./types";
+import type { Clip, DayEntry, DayInfo, Kind, PinGroup, Settings, Status, SummaryInfo } from "./types";
 
 const now = Date.now();
 const min = 60_000;
@@ -29,16 +29,30 @@ function clip(id: number, kind: Kind, text: string, app: string, ago: number, ex
     image: null,
     files: [],
     has_rich: false,
+    shot: false,
+    ocr: null,
+    ocr_redacted: false,
+    ocr_status: kind === "image" ? "done" : null,
+    pin_group: null,
+    pin_group_name: null,
     ...extra,
   };
 }
 
 let clips: Clip[] = [
-  clip(10, "code", "docker compose -f docker-compose.dev.yml up -d", "iTerm2", 1500, { pinned: true, pin_slot: 1 }),
-  clip(11, "text", "收到，我這邊確認後再回覆你。", "LINE", 1600, { pinned: true, pin_slot: 2 }),
+  clip(13, "code", "git status -sb", "iTerm2", 1800, { pinned: true, pin_slot: 1 }),
+  clip(10, "code", "docker compose -f docker-compose.dev.yml up -d", "iTerm2", 1500, { pinned: true, pin_slot: 2, pin_group: 1, pin_group_name: "RMS" }),
+  clip(14, "code", "kubectl -n rms logs deploy/rms-web --tail=200", "iTerm2", 1900, { pinned: true, pin_slot: 3, pin_group: 1, pin_group_name: "RMS" }),
+  clip(11, "text", "收到，我這邊確認後再回覆你。", "LINE", 1600, { pinned: true, pin_slot: 4, pin_group: 2, pin_group_name: "常用回覆" }),
   clip(1, "code", "kubectl -n demo rollout restart deploy/web", "iTerm2", 3, { copy_count: 4 }),
   clip(2, "text", "明天 10 點跟 PM 對報表的匯出欄位", "Slack", 12, { has_rich: true }),
-  clip(3, "image", "", "截圖", 25, { image: { path: svg(1440, 900), thumb: svg(256, 160), width: 1440, height: 900, bytes: 312_000 } }),
+  clip(3, "image", "", "Chrome", 25, {
+    image: { path: svg(1440, 900), thumb: svg(256, 160), width: 1440, height: 900, bytes: 312_000 },
+    shot: true,
+    ocr: "ValidationError: field required\n訂單編號\n送出",
+    ocr_status: "done",
+  }),
+  clip(15, "image", "", "Figma", 50, { image: { path: svg(800, 500), thumb: svg(256, 160), width: 800, height: 500, bytes: 98_000 }, ocr_status: "empty" }),
   clip(4, "link", "https://htmx.org/attributes/hx-swap/", "Chrome", 40),
   clip(5, "code", "SELECT order_id, status, updated_at\nFROM demo_order\nWHERE created_at >= '2026-12-16'\nORDER BY updated_at DESC;", "DataGrip", 70),
   clip(6, "text", "OPENAI_API_KEY=[已遮蔽]", "VS Code", 80, { redacted: true, redact_label: "API key" }),
@@ -63,6 +77,33 @@ let status: Status = {
   blob_bytes: 4_567_890,
   platform: "browser",
   last_note: null,
+  ocr_engine: "macOS Vision（示範）",
+  ocr_enabled: true,
+  ocr_backlog: 0,
+  pins_open: 0,
+  onboarded: true,
+};
+
+let groups: PinGroup[] = [
+  { id: 1, name: "RMS", sort: 1, count: 2 },
+  { id: 2, name: "常用回覆", sort: 2, count: 1 },
+];
+
+function renumberPins() {
+  const order = (c: Clip) => (c.pin_group === null ? -1 : groups.findIndex((g) => g.id === c.pin_group));
+  const pins = clips.filter((c) => c.pinned).sort((a, b) => order(a) - order(b) || (a.pin_slot ?? 99) - (b.pin_slot ?? 99));
+  pins.forEach((c, i) => {
+    c.pin_slot = i < 9 ? i + 1 : null;
+    c.pin_group_name = groups.find((g) => g.id === c.pin_group)?.name ?? null;
+  });
+  clips.filter((c) => !c.pinned).forEach((c) => ((c.pin_slot = null), (c.pin_group = null), (c.pin_group_name = null)));
+  groups = groups.map((g) => ({ ...g, count: pins.filter((c) => c.pin_group === g.id).length }));
+  clips = [...pins, ...clips.filter((c) => !c.pinned)];
+}
+
+const dayStr = (offset: number) => {
+  const d = new Date(now - offset * 86_400_000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
 let settings: Settings = {
@@ -76,6 +117,10 @@ let settings: Settings = {
   summary_out_dir: "",
   python_path: "",
   panel_limit: 200,
+  no_summary_apps: ["LINE"],
+  ocr_enabled: true,
+  summary_strategy: "auto",
+  onboarded: true,
 };
 
 const listeners = new Map<string, Set<(p: unknown) => void>>();
@@ -109,10 +154,10 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
   switch (cmd) {
     case "search": {
       const q = String(args.query ?? "").toLowerCase().trim();
-      const kind = args.kind as Kind | null;
+      const kind = args.kind as Kind | "shot" | null;
       return clips
-        .filter((c) => !kind || c.kind === kind)
-        .filter((c) => !q || q.split(/\s+/).every((t) => (c.body + " " + c.title + " " + (c.source_app ?? "")).toLowerCase().includes(t)))
+        .filter((c) => !kind || (kind === "shot" ? c.shot : c.kind === kind))
+        .filter((c) => !q || q.split(/\s+/).every((t) => (c.body + " " + c.title + " " + (c.ocr ?? "") + " " + (c.source_app ?? "")).toLowerCase().includes(t)))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.pinned ? (a.pin_slot ?? 0) - (b.pin_slot ?? 0) : b.last_seen - a.last_seen));
     }
     case "get_clip":
@@ -127,13 +172,101 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
         : { pasted: false, copied: true, message: "已複製，按 ⌘V 貼上。給輔助使用權限後可直接貼上。" };
     case "set_pinned": {
       const c = clips.find((x) => x.id === args.id);
-      if (c) c.pinned = Boolean(args.pinned);
-      let slot = 1;
-      clips.filter((x) => x.pinned).forEach((x) => (x.pin_slot = slot <= 9 ? slot++ : null));
-      clips.filter((x) => !x.pinned).forEach((x) => (x.pin_slot = null));
+      if (c) {
+        c.pinned = Boolean(args.pinned);
+        c.pin_group = null;
+        c.pin_slot = 99;
+      }
+      renumberPins();
       emit("clips-changed", args.id);
       return null;
     }
+    case "groups":
+      return groups;
+    case "pinned_all":
+      return clips.filter((c) => c.pinned);
+    case "create_group": {
+      const name = String(args.name).trim();
+      if (!name) throw "分組名稱不能是空白";
+      if (groups.some((g) => g.name === name)) throw `已經有叫「${name}」的分組`;
+      const id = Math.max(0, ...groups.map((g) => g.id)) + 1;
+      groups = [...groups, { id, name, sort: groups.length + 1, count: 0 }];
+      return id;
+    }
+    case "rename_group":
+      groups = groups.map((g) => (g.id === args.id ? { ...g, name: String(args.name) } : g));
+      renumberPins();
+      return null;
+    case "delete_group":
+      clips.filter((c) => c.pin_group === args.id).forEach((c) => ((c.pin_group = null), (c.pin_slot = 50)));
+      groups = groups.filter((g) => g.id !== args.id);
+      renumberPins();
+      return null;
+    case "reorder_groups": {
+      const ids = args.ids as number[];
+      groups = ids.map((id, i) => ({ ...groups.find((g) => g.id === id)!, sort: i + 1 }));
+      renumberPins();
+      return null;
+    }
+    case "reorder_pins": {
+      const ids = args.ids as number[];
+      ids.forEach((id, i) => {
+        const c = clips.find((x) => x.id === id);
+        if (c) {
+          c.pinned = true;
+          c.pin_group = (args.group as number | null) ?? null;
+          c.pin_slot = i;
+        }
+      });
+      renumberPins();
+      emit("clips-changed", 0);
+      return null;
+    }
+    case "days": {
+      const out: DayInfo[] = [];
+      const counts = [12, 31, 0, 18, 7, 0, 0, 22, 15, 9, 26, 11];
+      for (let i = 0; i < counts.length; i++) {
+        if (!counts[i]) continue;
+        out.push({
+          date: dayStr(i),
+          count: counts[i],
+          copies: counts[i] + 4,
+          summary_status: i === 0 ? "ok" : i < 5 ? "ok" : null,
+          summary_path: null,
+          headline: i === 0 ? "重啟 demo 環境的 web 服務並確認部署狀態" : i === 1 ? "整理 RMS 報表匯出欄位，回覆 PM 的問題" : i === 3 ? "排查表單送出的必填欄位錯誤" : i === 4 ? "看 htmx 文件，改寫搜尋頁" : null,
+        });
+      }
+      return out;
+    }
+    case "day_clips": {
+      const entries: DayEntry[] = clips.filter((c) => !c.pinned || c.id === 10).map((c, i) => ({ clip: c, at: c.last_seen, times: i % 3 === 0 ? 2 : 1 }));
+      return entries;
+    }
+    case "export":
+      return { path: `~/Documents/pastes-export/pastes-${args.date ?? "all"}.${args.format}`, count: 12 };
+    case "set_shot": {
+      const c = clips.find((x) => x.id === args.id);
+      if (c) c.shot = Boolean(args.shot);
+      emit("clips-changed", args.id);
+      return null;
+    }
+    case "reveal_ocr":
+      return clips.find((x) => x.id === args.id)?.ocr ?? null;
+    case "copy_ocr":
+      return "已複製圖中文字（示範）";
+    case "reset_ocr":
+      return 0;
+    case "pin_image":
+      return "pin-1";
+    case "pin_clip":
+      return clips.find((x) => x.id === 3) ?? null;
+    case "pin_close":
+    case "pin_close_all":
+      return null;
+    case "finish_onboarding":
+      settings = { ...settings, onboarded: true };
+      status = { ...status, onboarded: true };
+      return settings;
     case "delete_clip":
       clips = clips.filter((c) => c.id !== args.id);
       emit("clips-changed", args.id);

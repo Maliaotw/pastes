@@ -1,5 +1,5 @@
 export type Kind = "text" | "code" | "link" | "image" | "file" | "color";
-export type Filter = "all" | Kind;
+export type Filter = "all" | Kind | "shot";
 export type PasteMode = "paste" | "plain" | "copy";
 
 export interface ImageView {
@@ -29,6 +29,40 @@ export interface Clip {
   image: ImageView | null;
   files: string[];
   has_rich: boolean;
+  shot: boolean;
+  ocr: string | null;
+  ocr_redacted: boolean;
+  /** null：還沒辨識；done、empty、failed、skipped */
+  ocr_status: string | null;
+  pin_group: number | null;
+  pin_group_name: string | null;
+}
+
+export interface PinGroup {
+  id: number;
+  name: string;
+  sort: number;
+  count: number;
+}
+
+export interface DayInfo {
+  date: string;
+  count: number;
+  copies: number;
+  summary_status: string | null;
+  summary_path: string | null;
+  headline: string | null;
+}
+
+export interface DayEntry {
+  clip: Clip;
+  at: number;
+  times: number;
+}
+
+export interface ExportResult {
+  path: string;
+  count: number;
 }
 
 export interface PasteResult {
@@ -52,6 +86,11 @@ export interface Status {
   blob_bytes: number;
   platform: string;
   last_note: string | null;
+  ocr_engine: string | null;
+  ocr_enabled: boolean;
+  ocr_backlog: number;
+  pins_open: number;
+  onboarded: boolean;
 }
 
 export interface Settings {
@@ -65,6 +104,10 @@ export interface Settings {
   summary_out_dir: string;
   python_path: string;
   panel_limit: number;
+  no_summary_apps: string[];
+  ocr_enabled: boolean;
+  summary_strategy: "auto" | "direct" | "cluster";
+  onboarded: boolean;
 }
 
 export interface SummaryRow {
@@ -106,6 +149,7 @@ export const FILTERS: { id: Filter; label: string }[] = [
   { id: "code", label: "程式碼" },
   { id: "link", label: "連結" },
   { id: "image", label: "圖片" },
+  { id: "shot", label: "截圖" },
   { id: "file", label: "檔案" },
 ];
 
@@ -117,3 +161,8 @@ export const KIND_INFO: Record<Kind, { label: string; badge: string }> = {
   file: { label: "檔案", badge: "檔" },
   color: { label: "顏色", badge: "色" },
 };
+
+/** 列表與預覽用的類型名稱：截圖是圖片的一種。 */
+export function kindLabel(c: { kind: Kind; shot?: boolean }): string {
+  return c.kind === "image" && c.shot ? "截圖" : KIND_INFO[c.kind].label;
+}

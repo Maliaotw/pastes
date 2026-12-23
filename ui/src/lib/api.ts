@@ -1,6 +1,6 @@
 // 前端呼叫後端的唯一入口。在 Tauri 裡用 invoke；直接用瀏覽器開（npm run dev）時改用示範資料，
 // 方便調整畫面，不必每次都建置 App。
-import type { Clip, Filter, ImportStats, PasteMode, PasteResult, Settings, Status, SummaryInfo } from "./types";
+import type { Clip, DayEntry, DayInfo, ExportResult, Filter, ImportStats, PasteMode, PasteResult, PinGroup, Settings, Status, SummaryInfo } from "./types";
 import * as mock from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -34,6 +34,27 @@ export const api = {
   summaryGet: (date: string) => call<SummaryInfo>("summary_get", { date }),
   summaryRun: (date: string) => call<void>("summary_run", { date }),
   revealInFinder: (path: string) => call<void>("reveal_in_finder", { path }),
+  // 第二期
+  setShot: (id: number, shot: boolean) => call<void>("set_shot", { id, shot }),
+  revealOcr: (id: number) => call<string | null>("reveal_ocr", { id }),
+  copyOcr: (id: number) => call<string>("copy_ocr", { id }),
+  resetOcr: (onlyFailed: boolean) => call<number>("reset_ocr", { onlyFailed }),
+  groups: () => call<PinGroup[]>("groups"),
+  pinnedAll: () => call<Clip[]>("pinned_all"),
+  createGroup: (name: string) => call<number>("create_group", { name }),
+  renameGroup: (id: number, name: string) => call<void>("rename_group", { id, name }),
+  deleteGroup: (id: number) => call<void>("delete_group", { id }),
+  reorderGroups: (ids: number[]) => call<void>("reorder_groups", { ids }),
+  reorderPins: (group: number | null, ids: number[]) => call<void>("reorder_pins", { group, ids }),
+  days: (before?: string, limit?: number) => call<DayInfo[]>("days", { before: before ?? null, limit: limit ?? null }),
+  dayClips: (date: string) => call<DayEntry[]>("day_clips", { date, limit: null, offset: null }),
+  exportData: (date: string | null, format: "md" | "json", includeSecrets: boolean) =>
+    call<ExportResult>("export", { date, format, includeSecrets }),
+  pinImage: (id: number) => call<string>("pin_image", { id }),
+  pinClip: () => call<Clip | null>("pin_clip"),
+  pinClose: () => call<void>("pin_close"),
+  pinCloseAll: () => call<void>("pin_close_all"),
+  finishOnboarding: () => call<Settings>("finish_onboarding"),
 };
 
 /** 監聽後端事件；在瀏覽器示範模式下什麼都不做。回傳取消函式。 */

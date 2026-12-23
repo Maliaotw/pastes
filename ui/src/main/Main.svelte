@@ -5,10 +5,24 @@
   import type { Status } from "../lib/types";
   import Summary from "./Summary.svelte";
   import SettingsPage from "./Settings.svelte";
+  import Timeline from "./Timeline.svelte";
+  import Pins from "./Pins.svelte";
+  import Onboarding from "./Onboarding.svelte";
 
-  type Page = "summary" | "settings";
+  type Page = "summary" | "timeline" | "pins" | "settings" | "onboarding";
   let page = $state<Page>("summary");
   let status = $state<Status | null>(null);
+  // 時間軸要跳到的日子與那一筆（快速面板 ⌘K「在主視窗的時間軸顯示」）
+  let focus = $state<{ date: string; clip: number | null } | null>(null);
+  // 每日總結要顯示的日子（時間軸「看這天的總結」）
+  let summaryDate = $state<string | null>(null);
+
+  /** 後端給的頁面字串：summary、settings、timeline、timeline:2026-12-23:123 */
+  function goto(p: string) {
+    const [name, date, clip] = p.split(":");
+    if (name === "timeline" && date) focus = { date, clip: clip ? Number(clip) : null };
+    if (["summary", "timeline", "pins", "settings", "onboarding"].includes(name)) page = name as Page;
+  }
 
   async function loadStatus() {
     status = await api.status().catch(() => null);
@@ -16,12 +30,15 @@
 
   async function syncPage() {
     const p = await api.takePage().catch(() => null);
-    if (p === "summary" || p === "settings") page = p;
+    if (p) goto(p);
   }
 
   function onKey(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey)) return;
+    if (page === "onboarding") return;
     if (e.key === "1") page = "summary";
+    else if (e.key === "2") page = "timeline";
+    else if (e.key === "3") page = "pins";
     else if (e.key === ",") page = "settings";
     else return;
     e.preventDefault();
@@ -53,6 +70,8 @@
 
   const nav: { id: Page; label: string; key: string }[] = [
     { id: "summary", label: "每日總結", key: "⌘1" },
+    { id: "timeline", label: "時間軸", key: "⌘2" },
+    { id: "pins", label: "釘選分組", key: "⌘3" },
     { id: "settings", label: "設定與隱私", key: "⌘," },
   ];
 </script>
@@ -65,7 +84,9 @@
         <span>{n.label}</span><span class="key">{n.key}</span>
       </button>
     {/each}
-    <p class="later">時間軸、釘選分組在第二期加入。現在請用 ⇧⌘V 快速面板瀏覽與搜尋。</p>
+    {#if status && status.ocr_engine && status.ocr_backlog > 0 && status.ocr_enabled}
+      <p class="later" role="status">正在辨識圖片文字，還有 {status.ocr_backlog} 張。</p>
+    {/if}
     <div class="foot">
       {#if status}
         <span>{status.recording ? "記錄中" : pauseText(status.paused_until, status.paused_forever)}</span>
@@ -75,9 +96,15 @@
   </nav>
   <main>
     {#if page === "summary"}
-      <Summary />
+      <Summary initialDate={summaryDate} onShowDay={(d) => { focus = { date: d, clip: null }; page = "timeline"; }} />
+    {:else if page === "timeline"}
+      <Timeline {focus} onSummary={(d) => { summaryDate = d; page = "summary"; }} />
+    {:else if page === "pins"}
+      <Pins />
+    {:else if page === "onboarding"}
+      <Onboarding {status} onchange={loadStatus} ondone={() => (page = "summary")} />
     {:else}
-      <SettingsPage {status} onchange={loadStatus} />
+      <SettingsPage {status} onchange={loadStatus} onOnboarding={() => (page = "onboarding")} />
     {/if}
   </main>
 </div>

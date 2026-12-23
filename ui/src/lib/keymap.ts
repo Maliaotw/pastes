@@ -10,7 +10,10 @@ export type Action =
   | { type: "escape" }
   | { type: "pin" }
   | { type: "delete" }
-  | { type: "openMain" };
+  | { type: "openMain" }
+  | { type: "preview" }
+  | { type: "menu" }
+  | { type: "pinScreen" };
 
 export interface KeyLike {
   key: string;
@@ -21,8 +24,8 @@ export interface KeyLike {
   isComposing?: boolean;
 }
 
-/** 回傳 null 表示交給輸入框（打字）。 */
-export function keyToAction(e: KeyLike): Action | null {
+/** 回傳 null 表示交給輸入框（打字）。`queryEmpty`：搜尋框是空的，這時 Space 開關大預覽，有字時 Space 是打字。 */
+export function keyToAction(e: KeyLike, queryEmpty = false): Action | null {
   // 中文輸入法選字中：↵、↑↓、Esc 都是給輸入法的
   if (e.isComposing) return null;
   const cmd = e.metaKey || e.ctrlKey;
@@ -52,6 +55,10 @@ export function keyToAction(e: KeyLike): Action | null {
   if (cmd && /^[1-9]$/.test(e.key)) return { type: "slot", n: Number(e.key) };
   if (cmd && e.key.toLowerCase() === "p") return { type: "pin" };
   if (cmd && e.key.toLowerCase() === "o") return { type: "openMain" };
+  if (cmd && e.key.toLowerCase() === "k") return { type: "menu" };
+  if (cmd && e.key.toLowerCase() === "t") return { type: "pinScreen" };
+  if (cmd && e.key.toLowerCase() === "y") return { type: "preview" };
+  if (e.key === " " && queryEmpty && !cmd && !e.altKey && !e.shiftKey) return { type: "preview" };
   return null;
 }
 

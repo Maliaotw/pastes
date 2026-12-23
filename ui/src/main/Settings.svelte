@@ -4,7 +4,10 @@
   import { bytes, eventToHotkey, hotkeyLabel, pauseText } from "../lib/format";
   import type { ImportStats, Settings, Status } from "../lib/types";
 
-  let { status, onchange }: { status: Status | null; onchange: () => void } = $props();
+  let { status, onchange, onOnboarding }: { status: Status | null; onchange: () => void; onOnboarding?: () => void } = $props();
+  let newNoSum = $state("");
+  let exportSecrets = $state(false);
+  let exportMsg = $state("");
 
   let s = $state<Settings | null>(null);
   let saved = $state<Settings | null>(null);
@@ -64,6 +67,29 @@
     if (!s || !v || s.excluded_apps.includes(v)) return;
     s.excluded_apps = [...s.excluded_apps, v];
     newApp = "";
+  }
+
+  function addNoSummary() {
+    const v = newNoSum.trim();
+    if (!s || !v || s.no_summary_apps.includes(v)) return;
+    s.no_summary_apps = [...s.no_summary_apps, v];
+    newNoSum = "";
+  }
+
+  async function exportAll(format: "md" | "json") {
+    exportMsg = "";
+    try {
+      const r = await api.exportData(null, format, exportSecrets);
+      exportMsg = `已匯出 ${r.count} 筆到 ${r.path}`;
+    } catch (e) {
+      err = String(e);
+    }
+  }
+
+  async function rerunOcr(onlyFailed: boolean) {
+    const n = await api.resetOcr(onlyFailed);
+    flash(n ? `已排入重新辨識 ${n} 張` : "沒有需要重新辨識的圖片");
+    onchange();
   }
 
   async function pause(m: number) {
@@ -137,6 +163,19 @@
       </label>
     </div>
     <p class="hint">釘選的與日報不受保留天數限制。超過上限的圖片只留 256px 縮圖。</p>
+    <h3>圖片文字辨識</h3>
+    <label class="check"><input type="checkbox" bind:checked={s.ocr_enabled} /> 辨識圖片與截圖裡的文字，讓它們可以用字搜尋</label>
+    <p class="hint">
+      {#if status?.ocr_engine}
+        使用 {status.ocr_engine}，在這台電腦上執行，不需要網路。{status.ocr_backlog ? `還有 ${status.ocr_backlog} 張等待辨識。` : "目前沒有等待辨識的圖片。"}辨識出的文字一樣套用遮蔽規則。
+      {:else}
+        這台電腦沒有可用的文字辨識（macOS 會用內建的 Vision）。
+      {/if}
+    </p>
+    <div class="row wrap">
+      <button type="button" class="btn" onclick={() => rerunOcr(true)}>重新辨識失敗或跳過的</button>
+      <button type="button" class="btn" onclick={() => rerunOcr(false)}>全部重新辨識</button>
+    </div>
   </section>
 
   <section>
@@ -169,6 +208,20 @@
       <button type="button" class="btn" onclick={() => delRecent(15)}>15 分鐘</button>
       <button type="button" class="btn" onclick={() => delRecent(60)}>1 小時</button>
     </div>
+    <h3>記錄但不寫進日報的 App</h3>
+    <p class="hint">這些 App 複製的內容照常記錄、可以搜尋，但每晚總結不會讀它們（例如私人聊天）。比對方式和上面相同。</p>
+    <ul class="chips" aria-label="記錄但不總結的 App">
+      {#each s.no_summary_apps as a (a)}
+        <li>{a}<button type="button" aria-label={`從不總結清單移除 ${a}`} onclick={() => (s!.no_summary_apps = s!.no_summary_apps.filter((x) => x !== a))}>×</button></li>
+      {:else}
+        <li class="none">（目前沒有）</li>
+      {/each}
+    </ul>
+    <div class="row">
+      <label class="sr-only" for="nosum">加入不總結的 App</label>
+      <input id="nosum" placeholder="例如 LINE 或 jp.naver.line.mac" bind:value={newNoSum} onkeydown={(e) => e.key === "Enter" && addNoSummary()} />
+      <button type="button" class="btn" onclick={addNoSummary} disabled={!newNoSum.trim()}>加入</button>
+    </div>
     <p class="hint">API key、token、私鑰、password=、通過檢查的信用卡號會在列表、搜尋與總結裡遮蔽。遮蔽靠規則比對，抓不到每一種敏感內容；資料庫裡仍存原文，只在這台電腦。</p>
   </section>
 
@@ -180,7 +233,15 @@
       <label>本機模型（Ollama） <input bind:value={s.summary_model} /></label>
       <label>日報資料夾 <input placeholder="~/Documents/pastes-daily" bind:value={s.summary_out_dir} /></label>
       <label>python3 路徑 <input placeholder="自動尋找" bind:value={s.python_path} /></label>
+      <label>總結的做法
+        <select bind:value={s.summary_strategy}>
+          <option value="auto">自動（建議）</option>
+          <option value="direct">直接總結</option>
+          <option value="cluster">先分群再總結</option>
+        </select>
+      </label>
     </div>
+    <p class="hint">「自動」先直接總結；日報裡帶來源編號的要點不到八成時，改用「先分群再總結」重寫一次（多花一次模型時間），每一點都能點回原始片段。</p>
     <p class="hint">App 開著時才會自動產生；Mac 在那個時間睡著的話，下次開 App 會補做前一天。送給模型前會再遮蔽一次敏感字串。</p>
   </section>
 
@@ -196,6 +257,14 @@
       <p class="hint">資料庫 <span class="mono">{status.db_path}</span>（{bytes(status.db_bytes)}）· 圖片 <span class="mono">{status.blob_dir}</span>（{bytes(status.blob_bytes)}）</p>
       <button type="button" class="btn" onclick={() => api.revealInFinder(status!.db_path)}>在 Finder 顯示</button>
     {/if}
+    <h3>匯出</h3>
+    <p class="hint">匯出到 ~/Documents/pastes-export/。圖片不複製，只寫原圖的路徑。某一天的匯出在「時間軸」頁。</p>
+    <div class="row wrap">
+      <button type="button" class="btn" onclick={() => exportAll("md")}>匯出全部 Markdown</button>
+      <button type="button" class="btn" onclick={() => exportAll("json")}>匯出全部 JSON</button>
+      <label class="check"><input type="checkbox" bind:checked={exportSecrets} /> 含敏感字串原文</label>
+    </div>
+    {#if exportMsg}<p role="status" class="ok">{exportMsg}</p>{/if}
     <h3>匯入舊版 pastes</h3>
     <p class="hint">讀取 YYYYMMDD/HHMMSS 格式的資料夾（舊版 pastes 與每晚總結腳本的封存）。重複匯入不會產生重複資料。匯入的舊資料不受保留天數限制。</p>
     <div class="row">
@@ -203,6 +272,10 @@
       <input id="imp" bind:value={importPath} />
       <button type="button" class="btn" disabled={importing} onclick={runImport}>{importing ? "匯入中…" : "匯入"}</button>
     </div>
+    {#if onOnboarding}
+      <h3>首次啟動引導</h3>
+      <button type="button" class="btn" onclick={onOnboarding}>再走一次引導</button>
+    {/if}
     {#if importResult}
       <p role="status" class="ok">讀了 {importResult.days} 天、{importResult.files} 個檔案：新增 {importResult.new_clips} 筆、合併 {importResult.merged} 筆、之前匯入過 {importResult.already} 筆、略過 {importResult.skipped} 個。{importResult.errors.length ? `${importResult.errors.length} 個錯誤：${importResult.errors.slice(0, 3).join("；")}` : ""}</p>
     {/if}
@@ -227,6 +300,7 @@
   .keycap.rec { border-color: var(--accent); color: var(--accent-text); }
   .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .chips li { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-strong); border-radius: 999px; padding: 3px 4px 3px 12px; font-size: 12px; }
+  .chips li.none { border-style: dashed; color: var(--fg-3); padding-right: 12px; }
   .chips button { border: 0; background: var(--bg-muted); border-radius: 999px; width: 24px; height: 24px; }
   .savebar { position: sticky; bottom: 0; z-index: 2; background: var(--bg); padding: 12px 0; display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); box-shadow: 0 -8px 12px -10px rgba(0, 0, 0, 0.25); }
   .ok { color: #15803d; font-size: 13px; }

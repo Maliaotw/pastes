@@ -106,3 +106,99 @@ describe("format", () => {
     expect(bytes(312_000)).toBe("305 KB");
   });
 });
+
+// ---------- 第二期 ----------
+import { actionsFor, filterActions, moveItem } from "./actions";
+import { citationRate } from "./markdown";
+import { contrast, cssVars } from "./contrast";
+import { kindLabel, type Clip } from "./types";
+// 不另外裝 @types/node：用 Node 內建的 getBuiltinModule 讀檔（測試在 repo 根目錄執行）
+type NodeProc = { cwd(): string; getBuiltinModule(m: string): { readFileSync(p: string, enc: string): string } };
+const proc = (globalThis as unknown as { process: NodeProc }).process;
+const stylesCss = proc.getBuiltinModule("fs").readFileSync(proc.cwd() + "/ui/src/styles.css", "utf8");
+
+const baseClip = (over: Partial<Clip> = {}): Clip => ({
+  id: 1, kind: "text", title: "t", body: "t", body_truncated: false, char_count: 1, redacted: false, redact_label: null,
+  source_app: null, source_bundle: null, first_seen: 0, last_seen: 0, copy_count: 1, pinned: false, pin_slot: null,
+  image: null, files: [], has_rich: false, shot: false, ocr: null, ocr_redacted: false, ocr_status: null, pin_group: null,
+  pin_group_name: null, ...over,
+});
+
+describe("第二期按鍵", () => {
+  it("⌘K、⌘T、⌘Y、Space", () => {
+    expect(keyToAction(k("k", { metaKey: true }))).toEqual({ type: "menu" });
+    expect(keyToAction(k("t", { metaKey: true }))).toEqual({ type: "pinScreen" });
+    expect(keyToAction(k("y", { metaKey: true }))).toEqual({ type: "preview" });
+    // 搜尋框空白時 Space 開大預覽；有字時 Space 是打字
+    expect(keyToAction(k(" "), true)).toEqual({ type: "preview" });
+    expect(keyToAction(k(" "), false)).toBeNull();
+    expect(keyToAction(k(" ", { shiftKey: true }), true)).toBeNull();
+  });
+});
+
+describe("⌘K 動作選單", () => {
+  it("圖片與文字的動作不同", () => {
+    const text = actionsFor(baseClip());
+    expect(text.find((a) => a.id === "pinScreen")?.disabled).toBeTruthy();
+    expect(text.find((a) => a.id === "copyOcr")?.disabled).toBeTruthy();
+    expect(text.find((a) => a.id === "plain")?.disabled).toBeNull();
+    const img = actionsFor(baseClip({ kind: "image", ocr: "錯誤訊息", ocr_status: "done", shot: true }));
+    expect(img.find((a) => a.id === "pinScreen")?.disabled).toBeNull();
+    expect(img.find((a) => a.id === "copyOcr")?.disabled).toBeNull();
+    expect(img.find((a) => a.id === "toggleShot")?.label).toBe("取消截圖標記");
+    expect(actionsFor(baseClip({ kind: "image", ocr_status: null })).find((a) => a.id === "copyOcr")?.disabled).toBe("還在辨識文字");
+    expect(actionsFor(null)).toEqual([]);
+    // 規格要的八個動作都在
+    const ids = img.map((a) => a.id);
+    for (const id of ["paste", "plain", "copy", "pin", "pinScreen", "copyOcr", "showInMain", "delete"]) expect(ids).toContain(id);
+  });
+  it("打字篩選", () => {
+    const all = actionsFor(baseClip({ kind: "image" }));
+    expect(filterActions(all, "釘").map((a) => a.id)).toEqual(["pin", "pinScreen"]);
+    expect(filterActions(all, "  ").length).toBe(all.length);
+  });
+  it("移動排序", () => {
+    expect(moveItem([1, 2, 3, 4], 0, 2)).toEqual([2, 3, 1, 4]);
+    expect(moveItem([1, 2, 3], 2, 0)).toEqual([3, 1, 2]);
+    expect(moveItem([1, 2, 3], 1, 9)).toEqual([1, 3, 2]);
+    expect(moveItem([1, 2], 5, 0)).toEqual([1, 2]);
+  });
+});
+
+describe("日報來源編號命中率", () => {
+  it("只算今天做了什麼與重要片段", () => {
+    const md = "# x\n\n## 今天做了什麼\n- 重啟服務 [#1]\n- 查訂單 [#5][#7]\n- 開會\n## 重要片段\n- SQL [#5]\n## 待辦或未完成\n- 明天對欄位\n";
+    expect(citationRate(md)).toEqual({ cited: 3, total: 4 });
+    expect(citationRate("## 重要片段\n- 無\n")).toEqual({ cited: 0, total: 0 });
+  });
+});
+
+describe("可存取性：文字對比", () => {
+  it("styles.css 的文字顏色在淺色與深色模式都至少 4.5:1", () => {
+    const { light, dark } = cssVars(stylesCss);
+    const pairs: [string, string][] = [
+      ["--fg", "--bg"], ["--fg-2", "--bg"], ["--fg-3", "--bg"], ["--fg-3", "--bg-soft"], ["--fg-3", "--bg-muted"],
+      ["--accent-text", "--bg"], ["--accent-text", "--accent-soft"], ["--accent-fg", "--accent"],
+      ["--warn-fg", "--warn-bg"], ["--danger", "--bg"],
+      ["--k-text-fg", "--k-text"], ["--k-code-fg", "--k-code"], ["--k-link-fg", "--k-link"], ["--k-image-fg", "--k-image"],
+      ["--k-file-fg", "--k-file"], ["--k-color-fg", "--k-color"], ["--k-shot-fg", "--k-shot"],
+    ];
+    const bad: string[] = [];
+    for (const [mode, vars] of [["淺色", light], ["深色", dark]] as const) {
+      for (const [fg, bg] of pairs) {
+        if (!vars[fg] || !vars[bg]) {
+          bad.push(`${mode} 少了 ${fg} 或 ${bg}`);
+          continue;
+        }
+        const r = contrast(vars[fg], vars[bg]);
+        if (r < 4.5) bad.push(`${mode} ${fg} on ${bg} = ${r.toFixed(2)}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+  it("截圖的類型名稱", () => {
+    expect(kindLabel({ kind: "image", shot: true })).toBe("截圖");
+    expect(kindLabel({ kind: "image", shot: false })).toBe("圖片");
+    expect(kindLabel({ kind: "code" })).toBe("程式碼");
+  });
+});

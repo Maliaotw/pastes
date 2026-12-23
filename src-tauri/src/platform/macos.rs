@@ -1,0 +1,238 @@
+//! macOS：NSPasteboard 讀寫、前景 App、模擬 ⌘V、輔助使用權限。
+//!
+//! 這個檔案只能在 Mac 上真正執行。雲端環境只做 `cargo check --target aarch64-apple-darwin`
+//! 確認能編譯，行為要在 Mac 上照 README 的驗收步驟測。
+#![allow(unused_unsafe)]
+
+use super::Frontmost;
+use anyhow::{anyhow, Result};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSRunningApplication, NSWorkspace};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
+use pastes_core::{AppInfo, Capture, ClipPayload, ImageData};
+use std::ffi::c_void;
+
+const T_STRING: &str = "public.utf8-plain-text";
+const T_HTML: &str = "public.html";
+const T_RTF: &str = "public.rtf";
+const T_PNG: &str = "public.png";
+const T_TIFF: &str = "public.tiff";
+const T_FILE_URL: &str = "public.file-url";
+/// nspasteboard.org 的慣例：寫入者標上自己的 bundle id，其他剪貼簿工具可以用來辨識來源。
+const T_SOURCE: &str = "org.nspasteboard.source";
+pub const SELF_BUNDLE: &str = "tw.maliao.pastes";
+
+fn ns(s: &str) -> Retained<NSString> {
+    NSString::from_str(s)
+}
+
+fn pasteboard() -> Retained<NSPasteboard> {
+    unsafe { NSPasteboard::generalPasteboard() }
+}
+
+pub fn change_count() -> i64 {
+    unsafe { pasteboard().changeCount() as i64 }
+}
+
+fn data_for(pb: &NSPasteboard, ty: &str) -> Option<Vec<u8>> {
+    unsafe { pb.dataForType(&ns(ty)) }.map(|d| d.to_vec()).filter(|d| !d.is_empty())
+}
+
+pub fn read_capture() -> Capture {
+    let pb = pasteboard();
+    let mut cap = Capture::default();
+    if let Some(types) = unsafe { pb.types() } {
+        cap.types = types.iter().map(|t| t.to_string()).collect();
+    }
+    let has = |t: &str| cap.types.iter().any(|x| x == t);
+
+    // 密碼管理器標成機密的內容：連讀都不讀，直接交給隱私判斷略過
+    if cap.types.iter().any(|t| pastes_core::privacy::CONCEALED_TYPES.iter().any(|c| c.eq_ignore_ascii_case(t))) {
+        return cap;
+    }
+
+    // 自己寫進去的就不再記一次（貼上時已經更新過時間）
+    if has(T_SOURCE) {
+        if let Some(src) = unsafe { pb.stringForType(&ns(T_SOURCE)) } {
+            if src.to_string() == SELF_BUNDLE {
+                cap.types.push("tw.maliao.pastes.self".into());
+                return cap;
+            }
+        }
+    }
+
+    // 檔案：每個 pasteboard item 一個 file-url
+    if has(T_FILE_URL) {
+        if let Some(items) = unsafe { pb.pasteboardItems() } {
+            for item in items.iter() {
+                if let Some(url) = unsafe { item.stringForType(&ns(T_FILE_URL)) } {
+                    if let Some(u) = unsafe { NSURL::URLWithString(&url) } {
+                        if let Some(p) = unsafe { u.path() } {
+                            cap.files.push(p.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(s) = unsafe { pb.stringForType(&ns(T_STRING)) } {
+        cap.text = Some(s.to_string());
+    }
+    if cap.files.is_empty() {
+        if let Some(png) = data_for(&pb, T_PNG) {
+            cap.image = Some(ImageData { bytes: png, format: "png".into() });
+        } else if let Some(tiff) = data_for(&pb, T_TIFF) {
+            cap.image = Some(ImageData { bytes: tiff, format: "tiff".into() });
+        }
+        // 文字和圖片同時存在時（例如從試算表複製儲存格）由核心決定存哪一種，所以格式都讀
+        if cap.text.is_some() {
+            cap.html = data_for(&pb, T_HTML);
+            cap.rtf = data_for(&pb, T_RTF);
+        }
+    }
+    cap
+}
+
+pub fn frontmost() -> Option<Frontmost> {
+    let app = unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() }?;
+    let pid = unsafe { app.processIdentifier() };
+    let bundle_id = unsafe { app.bundleIdentifier() }.map(|s| s.to_string());
+    let name = unsafe { app.localizedName() }.map(|s| s.to_string());
+    let is_self = pid as u32 == std::process::id() || bundle_id.as_deref() == Some(SELF_BUNDLE);
+    Some(Frontmost { app: AppInfo { bundle_id, name }, pid, is_self })
+}
+
+fn png_to_tiff(png: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(png).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Tiff).ok()?;
+    Some(out.into_inner())
+}
+
+/// 把一筆紀錄寫回剪貼簿。`plain` 只寫純文字。回傳寫入後的 changeCount。
+pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
+    let pb = pasteboard();
+    unsafe { pb.clearContents() };
+    let ok = if !p.files.is_empty() && !plain {
+        let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = p
+            .files
+            .iter()
+            .map(|path| {
+                let item = unsafe { NSPasteboardItem::new() };
+                let url = unsafe { NSURL::fileURLWithPath(&ns(path)) };
+                if let Some(abs) = unsafe { url.absoluteString() } {
+                    unsafe { item.setString_forType(&abs, &ns(T_FILE_URL)) };
+                }
+                unsafe { item.setString_forType(&ns(path), &ns(T_STRING)) };
+                unsafe { item.setString_forType(&ns(SELF_BUNDLE), &ns(T_SOURCE)) };
+                ProtocolObject::from_retained(item)
+            })
+            .collect();
+        let arr = NSArray::from_retained_slice(&items);
+        unsafe { pb.writeObjects(&arr) }
+    } else if let (Some(png), false) = (&p.png, plain) {
+        let mut ok = unsafe { pb.setData_forType(Some(&NSData::with_bytes(png)), &ns(T_PNG)) };
+        if let Some(tiff) = png_to_tiff(png) {
+            ok |= unsafe { pb.setData_forType(Some(&NSData::with_bytes(&tiff)), &ns(T_TIFF)) };
+        }
+        ok
+    } else {
+        let text = p.text.clone().unwrap_or_default();
+        let ok = unsafe { pb.setString_forType(&ns(&text), &ns(T_STRING)) };
+        if !plain {
+            if let Some(html) = &p.html {
+                unsafe { pb.setData_forType(Some(&NSData::with_bytes(html)), &ns(T_HTML)) };
+            }
+            if let Some(rtf) = &p.rtf {
+                unsafe { pb.setData_forType(Some(&NSData::with_bytes(rtf)), &ns(T_RTF)) };
+            }
+        }
+        ok
+    };
+    if p.files.is_empty() || plain {
+        unsafe { pb.setString_forType(&ns(SELF_BUNDLE), &ns(T_SOURCE)) };
+    }
+    if !ok {
+        return Err(anyhow!("寫入剪貼簿失敗"));
+    }
+    Ok(change_count())
+}
+
+pub fn activate(pid: i32) {
+    if let Some(app) = unsafe { NSRunningApplication::runningApplicationWithProcessIdentifier(pid) } {
+        #[allow(deprecated)]
+        unsafe {
+            app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
+        };
+    }
+}
+
+// ---------- CoreGraphics / Accessibility FFI ----------
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
+    fn CGEventCreateKeyboardEvent(source: *mut c_void, keycode: u16, key_down: bool) -> *mut c_void;
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventPost(tap: u32, event: *mut c_void);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+}
+
+const K_CG_EVENT_SOURCE_STATE_COMBINED: i32 = 0;
+const K_CG_HID_EVENT_TAP: u32 = 0;
+const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+/// kVK_ANSI_V。用的是實體按鍵位置；Dvorak 等配置在第一期還沒處理（見 README 已知限制）。
+const KEY_V: u16 = 9;
+
+/// 送出 ⌘V 給目前的前景 App。需要輔助使用權限。
+pub fn post_paste() -> Result<()> {
+    if !accessibility_trusted() {
+        return Err(anyhow!("沒有輔助使用權限"));
+    }
+    unsafe {
+        let src = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_COMBINED);
+        let down = CGEventCreateKeyboardEvent(src, KEY_V, true);
+        let up = CGEventCreateKeyboardEvent(src, KEY_V, false);
+        if down.is_null() || up.is_null() {
+            return Err(anyhow!("無法建立按鍵事件"));
+        }
+        CGEventSetFlags(down, K_CG_EVENT_FLAG_MASK_COMMAND);
+        CGEventSetFlags(up, K_CG_EVENT_FLAG_MASK_COMMAND);
+        CGEventPost(K_CG_HID_EVENT_TAP, down);
+        CGEventPost(K_CG_HID_EVENT_TAP, up);
+        CFRelease(down);
+        CFRelease(up);
+        if !src.is_null() {
+            CFRelease(src);
+        }
+    }
+    Ok(())
+}
+
+pub fn accessibility_trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// 跳出系統的「允許輔助使用」提示，並把 App 加進清單（使用者仍要自己打勾）。
+pub fn request_accessibility() {
+    let key = ns("AXTrustedCheckOptionPrompt");
+    let value = NSNumber::new_bool(true);
+    let dict: Retained<NSDictionary<NSString, NSNumber>> = NSDictionary::from_retained_objects(&[&*key], &[value]);
+    unsafe {
+        AXIsProcessTrustedWithOptions(Retained::as_ptr(&dict) as *const c_void);
+    }
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .spawn();
+}

@@ -1,0 +1,85 @@
+//! macOS 以外（目前只用來在 Linux 上開發與測試）：用 arboard 輪詢剪貼簿。
+//! 第一期只支援 macOS；Windows 與 Linux 的正式支援在第三期。
+
+use super::Frontmost;
+use anyhow::{anyhow, Result};
+use pastes_core::{AppInfo, Capture, ClipPayload, ImageData};
+use std::sync::Mutex;
+
+static STATE: Mutex<(u64, i64)> = Mutex::new((0, 0));
+
+fn fingerprint(c: &Capture) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    c.text.hash(&mut h);
+    if let Some(i) = &c.image {
+        i.bytes.len().hash(&mut h);
+        i.bytes.iter().step_by(997).for_each(|b| b.hash(&mut h));
+    }
+    h.finish()
+}
+
+fn read_raw() -> Capture {
+    let mut cap = Capture { types: vec!["text/plain".into()], ..Default::default() };
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        cap.text = cb.get_text().ok();
+        if cap.text.is_none() {
+            if let Ok(img) = cb.get_image() {
+                let w = img.width as u32;
+                let h = img.height as u32;
+                if let Some(buf) = image::RgbaImage::from_raw(w, h, img.bytes.into_owned()) {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    if buf.write_to(&mut out, image::ImageFormat::Png).is_ok() {
+                        cap.image = Some(ImageData { bytes: out.into_inner(), format: "png".into() });
+                    }
+                }
+            }
+        }
+    }
+    cap
+}
+
+/// 內容一變就加一，模擬 macOS 的 changeCount。
+pub fn change_count() -> i64 {
+    let fp = fingerprint(&read_raw());
+    let mut st = STATE.lock().unwrap();
+    if st.0 != fp {
+        st.0 = fp;
+        st.1 += 1;
+    }
+    st.1
+}
+
+pub fn read_capture() -> Capture {
+    read_raw()
+}
+
+pub fn frontmost() -> Option<Frontmost> {
+    Some(Frontmost { app: AppInfo { bundle_id: None, name: Some("unknown".into()) }, pid: 0, is_self: false })
+}
+
+pub fn write(p: &ClipPayload, _plain: bool) -> Result<i64> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| anyhow!("{e}"))?;
+    if let (Some(png), true) = (&p.png, p.text.is_none()) {
+        let img = image::load_from_memory(png)?.to_rgba8();
+        cb.set_image(arboard::ImageData { width: img.width() as usize, height: img.height() as usize, bytes: img.into_raw().into() })
+            .map_err(|e| anyhow!("{e}"))?;
+    } else {
+        cb.set_text(p.text.clone().unwrap_or_default()).map_err(|e| anyhow!("{e}"))?;
+    }
+    Ok(change_count())
+}
+
+pub fn activate(_pid: i32) {}
+
+pub fn post_paste() -> Result<()> {
+    Err(anyhow!("這個平台還不支援自動貼上"))
+}
+
+pub fn accessibility_trusted() -> bool {
+    false
+}
+
+pub fn request_accessibility() {}
+
+pub const SELF_BUNDLE: &str = "tw.maliao.pastes";

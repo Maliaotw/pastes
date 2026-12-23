@@ -1,0 +1,25 @@
+[package]
+name = "pastes-core"
+description = "pastes 的核心：分類、隱私、SQLite 儲存與搜尋。和平台無關，可在任何系統上測試。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+regex = "1"
+sha2 = "0.10"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg", "gif", "bmp"] }
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "pastes-cli"
+path = "src/bin/pastes-cli.rs"

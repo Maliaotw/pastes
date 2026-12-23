@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.pastes-daily</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/YOUR_NAME/bin/pastes_daily.py</string>
+        <string>--source</string>
+        <string>pastes</string>
+    </array>
+    <!-- 選用：pastes App 開著時自己會在 23:50 產生日報。只有想在 App 沒開時也產生，才需要裝這個排程，
+         並請到 App 設定關掉「每天自動產生」，避免同一天跑兩次。 -->
+    <!-- 每晚 23:50 執行；Mac 睡著時錯過的排程會在醒來後補跑 -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>23</integer>
+        <key>Minute</key>
+        <integer>50</integer>
+    </dict>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PASTES_DAILY_MODEL</key>
+        <string>qwen2.5:7b</string>
+        <key>PASTES_DAILY_OUT</key>
+        <string>/Users/YOUR_NAME/Documents/pastes-daily</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/tmp/pastes-daily.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/pastes-daily.log</string>
+</dict>
+</plist>

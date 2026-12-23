@@ -61,11 +61,22 @@ pub async fn paste_slot(app: AppHandle, slot: u8, mode: String) -> Res<PasteResu
 }
 
 pub fn do_paste(app: &AppHandle, id: i64, mode: &str) -> Res<PasteResult> {
+    // PASTES_DEBUG_PANEL=1 時記下每一段的時間（CI 的 Intel Mac 上 ↵ 到貼上慢了約 2 秒，要知道慢在哪）
+    let t0 = std::time::Instant::now();
+    let debug = std::env::var_os("PASTES_DEBUG_PANEL").is_some();
+    let mark = |what: &str| {
+        if debug {
+            eprintln!("[pastes] 貼上 #{id} {what}：{} ms（時間 {}）", t0.elapsed().as_millis(), chrono::Local::now().format("%H:%M:%S%.3f"));
+        }
+    };
+    mark("收到");
     let state = app.state::<AppState>();
     let payload = state.store().payload(id).map_err(err)?;
+    mark("讀出內容");
     let plain = mode == "plain";
     let cc = platform::write(&payload, plain).map_err(err)?;
     state.rt().self_change = cc;
+    mark("寫入剪貼簿");
     state.store().touch(id).map_err(err)?;
     let _ = app.emit("clips-changed", id);
     if mode == "copy" {
@@ -90,10 +101,14 @@ pub fn do_paste(app: &AppHandle, id: i64, mode: &str) -> Res<PasteResult> {
         let _ = app2;
     });
     let _ = rx.recv_timeout(Duration::from_millis(500));
+    mark("切回原本的 App");
     // 等前一個 App 真的回到前景再送 ⌘V。原本固定等 90ms，CI 的 Intel Mac 上不夠：
     // ⌘V 送出時 TextEdit 還沒回到前景，結果什麼都沒貼上。改成看前景 App，最多等 800ms。
     wait_until_front(prev_pid);
-    match platform::post_paste() {
+    mark("原本的 App 在前景");
+    let posted = platform::post_paste();
+    mark("送出 ⌘V");
+    match posted {
         Ok(()) => Ok(PasteResult { pasted: true, copied: true, message: "已貼上".into() }),
         Err(e) => Ok(PasteResult { pasted: false, copied: true, message: format!("已複製，但自動貼上失敗：{e}") }),
     }

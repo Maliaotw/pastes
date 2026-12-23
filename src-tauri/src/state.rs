@@ -2,7 +2,7 @@ use crate::platform::Frontmost;
 use pastes_core::store::now_ms;
 use pastes_core::Store;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
 /// 暫停到手動恢復時用的時間點。
@@ -24,6 +24,11 @@ pub struct Runtime {
     pub last_note: Option<String>,
     /// 主視窗要切到的頁面。視窗剛建立時網頁可能還沒開始監聽事件，所以也存一份讓網頁自己來拿。
     pub nav_page: Option<String>,
+    /// 開著的釘圖視窗：視窗 label → 紀錄 id。
+    pub pins: HashMap<String, i64>,
+    pub pin_seq: u64,
+    /// 文字辨識背景工作要立刻再看一次待辦（新圖片進來時設）。
+    pub ocr_wake: bool,
 }
 
 impl Runtime {
@@ -69,4 +74,10 @@ pub struct Status {
     pub blob_bytes: u64,
     pub platform: &'static str,
     pub last_note: Option<String>,
+    /// 文字辨識引擎（macOS Vision）；這台電腦沒有可用的引擎時為 None。
+    pub ocr_engine: Option<&'static str>,
+    pub ocr_enabled: bool,
+    pub ocr_backlog: i64,
+    pub pins_open: usize,
+    pub onboarded: bool,
 }

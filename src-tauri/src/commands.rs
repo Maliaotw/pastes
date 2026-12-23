@@ -20,9 +20,10 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub fn search(state: State<AppState>, query: String, kind: Option<String>, limit: Option<usize>) -> Res<Vec<ClipView>> {
     let store = state.store();
     let limit = limit.unwrap_or(store.settings().map(|s| s.panel_limit as usize).unwrap_or(200));
-    store
-        .search(&SearchOpts { query, kind: kind.as_deref().and_then(Kind::parse), limit, offset: 0 })
-        .map_err(err)
+    // 篩選「截圖」：類型是圖片，加上截圖標記
+    let shot = kind.as_deref().is_some_and(pastes_core::query::is_shot_word);
+    let kind = if shot { Some(Kind::Image) } else { kind.as_deref().and_then(Kind::parse) };
+    store.search(&SearchOpts { query, kind, shot, limit, offset: 0 }).map_err(err)
 }
 
 #[tauri::command]
@@ -122,7 +123,9 @@ pub fn delete_recent(app: AppHandle, state: State<AppState>, minutes: i64) -> Re
 pub fn build_status(state: &AppState) -> Res<Status> {
     let store = state.store();
     let stats = store.stats().map_err(err)?;
-    let hotkey = store.settings().map_err(err)?.hotkey;
+    let settings = store.settings().map_err(err)?;
+    let hotkey = settings.hotkey.clone();
+    let ocr_backlog = store.ocr_backlog().unwrap_or(0);
     drop(store);
     let mut rt = state.rt();
     let paused = rt.is_paused();
@@ -141,6 +144,11 @@ pub fn build_status(state: &AppState) -> Res<Status> {
         blob_bytes: stats.blob_bytes,
         platform: std::env::consts::OS,
         last_note: rt.last_note.clone(),
+        ocr_engine: platform::ocr_engine(),
+        ocr_enabled: settings.ocr_enabled,
+        ocr_backlog,
+        pins_open: rt.pins.len(),
+        onboarded: settings.onboarded,
     })
 }
 
@@ -307,4 +315,203 @@ pub fn reveal_in_finder(path: String) -> Res<()> {
         let _ = path;
     }
     Ok(())
+}
+
+// ---------- 第二期 ----------
+
+use pastes_core::store::PinGroup;
+use pastes_core::timeline::{summary_headline, DayEntry, DayInfo};
+
+fn changed(app: &AppHandle, id: i64) {
+    let _ = app.emit("clips-changed", id);
+}
+
+#[tauri::command]
+pub fn set_shot(app: AppHandle, state: State<AppState>, id: i64, shot: bool) -> Res<()> {
+    state.store().set_shot(id, shot).map_err(err)?;
+    changed(&app, id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_ocr(state: State<AppState>, id: i64) -> Res<Option<String>> {
+    state.store().reveal_ocr(id).map_err(err)
+}
+
+/// 把圖中辨識出的文字（原文）放到剪貼簿。
+#[tauri::command]
+pub fn copy_ocr(app: AppHandle, id: i64) -> Res<String> {
+    let state = app.state::<AppState>();
+    let text = state.store().reveal_ocr(id).map_err(err)?.filter(|t| !t.trim().is_empty()).ok_or("這張圖還沒有辨識出文字")?;
+    let payload = pastes_core::ClipPayload { kind: Some(Kind::Text), text: Some(text.clone()), ..Default::default() };
+    // 寫入後監看執行緒會把它當成新的一筆文字記下來（來源是 pastes），之後也搜得到
+    platform::write(&payload, true).map_err(err)?;
+    Ok(format!("已複製圖中文字（{} 字）", text.chars().count()))
+}
+
+#[tauri::command]
+pub fn reset_ocr(app: AppHandle, state: State<AppState>, only_failed: bool) -> Res<usize> {
+    let n = state.store().reset_ocr(only_failed).map_err(err)?;
+    state.rt().ocr_wake = true;
+    changed(&app, 0);
+    Ok(n)
+}
+
+// 釘選分組
+
+#[tauri::command]
+pub fn groups(state: State<AppState>) -> Res<Vec<PinGroup>> {
+    state.store().groups().map_err(err)
+}
+
+#[tauri::command]
+pub fn pinned_all(state: State<AppState>) -> Res<Vec<ClipView>> {
+    state.store().pinned_all().map_err(err)
+}
+
+#[tauri::command]
+pub fn create_group(app: AppHandle, state: State<AppState>, name: String) -> Res<i64> {
+    let id = state.store().create_group(&name).map_err(err)?;
+    changed(&app, 0);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn rename_group(app: AppHandle, state: State<AppState>, id: i64, name: String) -> Res<()> {
+    state.store().rename_group(id, &name).map_err(err)?;
+    changed(&app, 0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_group(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
+    state.store().delete_group(id).map_err(err)?;
+    changed(&app, 0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_groups(app: AppHandle, state: State<AppState>, ids: Vec<i64>) -> Res<()> {
+    state.store().reorder_groups(&ids).map_err(err)?;
+    changed(&app, 0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_pins(app: AppHandle, state: State<AppState>, group: Option<i64>, ids: Vec<i64>) -> Res<()> {
+    state.store().reorder_pins(group, &ids).map_err(err)?;
+    changed(&app, 0);
+    tray::refresh(&app);
+    Ok(())
+}
+
+// 時間軸
+
+fn read_headline(path: Option<&str>, settings: &Settings, date: &str) -> Option<String> {
+    let p = path.map(std::path::PathBuf::from).unwrap_or_else(|| summary::markdown_path(settings, date));
+    let md = std::fs::read_to_string(p).ok()?;
+    summary_headline(&md, 60)
+}
+
+/// 有紀錄的日子；before 是 YYYY-MM-DD（不含），翻頁用。
+#[tauri::command]
+pub fn days(state: State<AppState>, before: Option<String>, limit: Option<usize>) -> Res<Vec<DayInfo>> {
+    let before = match before {
+        Some(b) => Some(chrono::NaiveDate::parse_from_str(&b, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{b}"))?),
+        None => None,
+    };
+    let store = state.store();
+    let settings = store.settings().map_err(err)?;
+    let mut days = store.days(before, limit.unwrap_or(30)).map_err(err)?;
+    drop(store);
+    for d in &mut days {
+        d.headline = read_headline(d.summary_path.as_deref(), &settings, &d.date);
+    }
+    Ok(days)
+}
+
+#[tauri::command]
+pub fn day_clips(state: State<AppState>, date: String, limit: Option<usize>, offset: Option<usize>) -> Res<Vec<DayEntry>> {
+    let day = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{date}"))?;
+    state.store().day_clips(day, limit.unwrap_or(300), offset.unwrap_or(0)).map_err(err)
+}
+
+// 匯出
+
+#[derive(Serialize)]
+pub struct ExportResult {
+    pub path: String,
+    pub count: usize,
+}
+
+/// 匯出到 ~/Documents/pastes-export/。date 為 None 時匯出全部；format 是 md 或 json。
+#[tauri::command]
+pub async fn export(app: AppHandle, date: Option<String>, format: String, include_secrets: bool) -> Res<ExportResult> {
+    let day = match &date {
+        Some(d) => Some(chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{d}"))?),
+        None => None,
+    };
+    let x = app.state::<AppState>().store().export(day, include_secrets).map_err(err)?;
+    let (body, ext) = match format.as_str() {
+        "json" => (pastes_core::export::to_json(&x).map_err(err)?, "json"),
+        _ => (pastes_core::export::to_markdown(&x), "md"),
+    };
+    let dir = dirs_documents().join("pastes-export");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("無法建立資料夾 {}：{e}", dir.display()))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let name = match &date {
+        Some(d) => format!("pastes-{d}.{ext}"),
+        None => format!("pastes-all-{stamp}.{ext}"),
+    };
+    let path = dir.join(name);
+    std::fs::write(&path, body).map_err(|e| format!("無法寫入 {}：{e}", path.display()))?;
+    Ok(ExportResult { path: path.display().to_string(), count: x.items.len() })
+}
+
+fn dirs_documents() -> std::path::PathBuf {
+    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("."));
+    home.join("Documents")
+}
+
+// 釘到螢幕
+
+#[tauri::command]
+pub async fn pin_image(app: AppHandle, id: i64) -> Res<String> {
+    // 面板收起並把焦點還給原本的 App；釘圖視窗不搶焦點
+    crate::hide_panel(&app, true);
+    crate::pin::open(&app, id)
+}
+
+/// 釘圖頁面問自己要顯示哪一筆。
+#[tauri::command]
+pub fn pin_clip(window: tauri::WebviewWindow, state: State<AppState>) -> Res<Option<ClipView>> {
+    let id = state.rt().pins.get(window.label()).copied();
+    match id {
+        Some(id) => state.store().get(id).map_err(err),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn pin_close(app: AppHandle, window: tauri::WebviewWindow) -> Res<()> {
+    app.state::<AppState>().rt().pins.remove(window.label());
+    let _ = window.destroy();
+    tray::refresh(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn pin_close_all(app: AppHandle) -> Res<()> {
+    crate::pin::close_all(&app);
+    Ok(())
+}
+
+// 首次啟動引導
+
+#[tauri::command]
+pub fn finish_onboarding(state: State<AppState>) -> Res<Settings> {
+    let store = state.store();
+    let mut s = store.settings().map_err(err)?;
+    s.onboarded = true;
+    store.save_settings(&s).map_err(err)
 }

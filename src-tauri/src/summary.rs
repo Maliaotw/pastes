@@ -97,6 +97,7 @@ pub fn run(app: AppHandle, date: String) -> Result<(), String> {
         let out = Command::new(python(&settings))
             .arg(&script)
             .args(["--source", "pastes", "--status-json", "--date", &date, "--model", &settings.summary_model])
+            .args(["--strategy", &settings.summary_strategy])
             .arg("--db")
             .arg(&db)
             .arg("--out-dir")

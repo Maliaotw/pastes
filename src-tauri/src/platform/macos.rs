@@ -236,3 +236,81 @@ pub fn request_accessibility() {
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         .spawn();
 }
+
+// ---------- 第二期：截圖線索、圖片文字辨識、置頂視窗 ----------
+
+/// 系統截圖程式（⌃⇧⌘4、⇧⌘5 的介面）是不是正在執行。截圖放進剪貼簿時它通常還開著，
+/// 用來分辨「截圖」和「從網頁複製的圖片」。要在 Mac 上確認這個線索可靠，不可靠時可以手動改標記。
+pub fn screenshot_tool_running() -> bool {
+    pastes_core::shot::SCREENSHOT_BUNDLES.iter().any(|b| {
+        let apps = unsafe { NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns(b)) };
+        apps.count() > 0
+    })
+}
+
+pub fn ocr_engine() -> Option<&'static str> {
+    Some("macOS Vision")
+}
+
+/// 用 macOS 內建的 Vision 辨識圖片裡的文字（繁中、簡中、英文），不需要網路。
+/// 每一行一個結果，依 Vision 回傳的順序（大致由上到下）用換行接起來。
+pub fn ocr(path: &std::path::Path) -> Result<String> {
+    use objc2::AllocAnyThread;
+    use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
+    let bytes = std::fs::read(path)?;
+    objc2::rc::autoreleasepool(|_| {
+        let data = NSData::with_bytes(&bytes);
+        let opts: Retained<NSDictionary<NSString, objc2::runtime::AnyObject>> = NSDictionary::new();
+        let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &data, &opts);
+        let req = VNRecognizeTextRequest::new();
+        req.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        req.setUsesLanguageCorrection(true);
+        // 只設這台 Mac 支援的語言，設了不支援的語言整個請求會失敗
+        let wanted = ["zh-Hant", "zh-Hans", "en-US"];
+        if let Ok(supported) = unsafe { req.supportedRecognitionLanguagesAndReturnError() } {
+            let sup: Vec<String> = supported.iter().map(|s| s.to_string()).collect();
+            let langs: Vec<Retained<NSString>> = wanted.iter().filter(|w| sup.iter().any(|s| s == *w)).map(|w| ns(w)).collect();
+            if !langs.is_empty() {
+                req.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
+            }
+        }
+        let base: Retained<VNRequest> = Retained::into_super(Retained::into_super(req.clone()));
+        let reqs = NSArray::from_retained_slice(&[base]);
+        handler.performRequests_error(&reqs).map_err(|e| anyhow!("文字辨識失敗：{}", e.localizedDescription()))?;
+        let mut lines = Vec::new();
+        if let Some(results) = req.results() {
+            for obs in results.iter() {
+                let cands = obs.topCandidates(1);
+                if let Some(t) = cands.firstObject() {
+                    lines.push(t.string().to_string());
+                }
+            }
+        }
+        Ok(lines.join("\n"))
+    })
+}
+
+/// 讓視窗出現在所有桌面、也蓋在全螢幕 App 上面（快速面板與釘圖都用）。
+///
+/// Tauri 的 alwaysOnTop 在 macOS 上蓋不住全螢幕 App（tauri #9557）。這裡直接設 NSWindow 的
+/// collectionBehavior（CanJoinAllSpaces + FullScreenAuxiliary）與視窗層級。pastes 是選單列 App
+/// （Accessory），這個組合理論上可以出現在全螢幕 App 上，但要在 Mac 上驗證；不行就要改用 NSPanel。
+/// 必須在主執行緒呼叫。
+pub fn float_over_fullscreen(ns_window: *mut c_void, level: isize) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+    if ns_window.is_null() {
+        return;
+    }
+    let win: &NSWindow = unsafe { &*(ns_window as *const NSWindow) };
+    let behavior = win.collectionBehavior()
+        | NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::FullScreenAuxiliary;
+    win.setCollectionBehavior(behavior);
+    win.setLevel(level);
+    // 選單列 App 失去焦點時視窗預設不會收起，這裡明確設定，釘圖切到別的 App 時要留著
+    win.setHidesOnDeactivate(false);
+}
+
+/// 一般置頂（釘圖）與快速面板的視窗層級。
+pub const LEVEL_PIN: isize = 3; // NSFloatingWindowLevel
+pub const LEVEL_PANEL: isize = 8; // NSModalPanelWindowLevel，蓋過釘圖

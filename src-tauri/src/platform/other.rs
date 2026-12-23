@@ -83,3 +83,52 @@ pub fn accessibility_trusted() -> bool {
 pub fn request_accessibility() {}
 
 pub const SELF_BUNDLE: &str = "tw.maliao.pastes";
+
+// ---------- 第二期 ----------
+
+pub fn screenshot_tool_running() -> bool {
+    false
+}
+
+/// 開發用：有安裝 tesseract 指令時用它辨識（雲端測試流程用），正式支援只有 macOS 的 Vision。
+pub fn ocr_engine() -> Option<&'static str> {
+    which("tesseract").map(|_| "tesseract")
+}
+
+fn which(cmd: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|p| p.join(cmd)).find(|p| p.is_file()))
+}
+
+pub fn ocr(path: &std::path::Path) -> Result<String> {
+    let bin = which("tesseract").ok_or_else(|| anyhow!("沒有可用的文字辨識"))?;
+    let langs = std::process::Command::new(&bin).arg("--list-langs").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let wanted: Vec<&str> = ["chi_tra", "chi_sim", "eng"].into_iter().filter(|l| langs.lines().any(|x| x.trim() == *l)).collect();
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.arg(path).arg("stdout");
+    if !wanted.is_empty() {
+        cmd.arg("-l").arg(wanted.join("+"));
+    }
+    let out = cmd.output()?;
+    if !out.status.success() {
+        return Err(anyhow!("tesseract 失敗：{}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    // tesseract 會在中文字之間插空白，去掉讓搜尋比較準
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    Ok(squeeze_cjk_spaces(&text))
+}
+
+fn squeeze_cjk_spaces(s: &str) -> String {
+    let is_cjk = |c: char| ('\u{3400}'..='\u{9fff}').contains(&c) || ('\u{ff00}'..='\u{ffef}').contains(&c) || ('\u{3000}'..='\u{303f}').contains(&c);
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == ' ' && i > 0 && i + 1 < chars.len() && is_cjk(chars[i - 1]) && is_cjk(chars[i + 1]) {
+            continue;
+        }
+        out.push(c);
+    }
+    out.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+pub const LEVEL_PIN: isize = 3;
+pub const LEVEL_PANEL: isize = 8;

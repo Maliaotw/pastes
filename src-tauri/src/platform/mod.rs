@@ -19,3 +19,13 @@ pub use macos::*;
 mod other;
 #[cfg(not(target_os = "macos"))]
 pub use other::*;
+
+/// 讓 Tauri 視窗蓋在全螢幕 App 上（macOS）；其他平台不做事。必須在主執行緒呼叫。
+pub fn float_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, level: isize) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = win.ns_window() {
+        float_over_fullscreen(ptr, level);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (win, level);
+}

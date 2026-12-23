@@ -93,6 +93,12 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, bool, String)> {
     menu.append(&MenuItem::with_id(app, "delete15", "刪除最近 15 分鐘", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "summary", "今日總結", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "timeline", "時間軸", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "pins", "釘選分組", true, None::<&str>)?)?;
+    let pins_open = state.rt().pins.len();
+    if pins_open > 0 {
+        menu.append(&MenuItem::with_id(app, "unpin_all", format!("關閉所有釘圖（{pins_open} 張）"), true, None::<&str>)?)?;
+    }
     menu.append(&MenuItem::with_id(app, "settings", "設定…", true, Some("CmdOrCtrl+,"))?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "quit", "結束 pastes", true, Some("CmdOrCtrl+Q"))?)?;
@@ -140,6 +146,9 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         "summary" => show_main(app, "summary"),
         "settings" => show_main(app, "settings"),
+        "timeline" => show_main(app, "timeline"),
+        "pins" => show_main(app, "pins"),
+        "unpin_all" => crate::pin::close_all(app),
         "quit" => app.exit(0),
         _ => {
             if let Some(m) = id.strip_prefix("pause:") {

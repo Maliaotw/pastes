@@ -1,6 +1,7 @@
-//! pastes App：選單列常駐、⇧⌘V 快速面板、主視窗（日報與設定）。
+//! pastes App：選單列常駐、⇧⌘V 快速面板、主視窗（日報、時間軸、釘選、設定）、釘到螢幕的圖片。
 
 mod commands;
+mod pin;
 mod platform;
 mod state;
 mod summary;
@@ -56,6 +57,25 @@ pub fn run() {
             commands::summary_get,
             commands::summary_run,
             commands::reveal_in_finder,
+            commands::set_shot,
+            commands::reveal_ocr,
+            commands::copy_ocr,
+            commands::reset_ocr,
+            commands::groups,
+            commands::pinned_all,
+            commands::create_group,
+            commands::rename_group,
+            commands::delete_group,
+            commands::reorder_groups,
+            commands::reorder_pins,
+            commands::days,
+            commands::day_clips,
+            commands::export,
+            commands::pin_image,
+            commands::pin_clip,
+            commands::pin_close,
+            commands::pin_close_all,
+            commands::finish_onboarding,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -75,7 +95,12 @@ pub fn run() {
                 state.rt().last_note = Some(format!("快捷鍵 {} 註冊失敗：{e}。請到設定換一組。", settings.hotkey));
             }
             tray::create(&handle)?;
+            // 快速面板也要能蓋在全螢幕 App 上（tauri #9557 的補救，要在 Mac 上驗證）
+            if let Some(panel) = handle.get_webview_window(PANEL) {
+                platform::float_window(&panel, platform::LEVEL_PANEL);
+            }
             start_watcher(handle.clone());
+            start_ocr(handle.clone());
             start_housekeeping(handle.clone());
             summary::start_scheduler(handle.clone());
 
@@ -85,14 +110,28 @@ pub fn run() {
                     "panel" => toggle_panel(&handle),
                     "main" => commands::show_main(&handle, "summary"),
                     "settings" => commands::show_main(&handle, "settings"),
+                    "timeline" => commands::show_main(&handle, "timeline"),
+                    "pins" => commands::show_main(&handle, "pins"),
+                    "onboarding" => commands::show_main(&handle, "onboarding"),
                     _ => {}
                 }
+            } else if !settings.onboarded {
+                // 第一次啟動：打開主視窗的引導頁（權限、快捷鍵、隱私清單）
+                commands::show_main(&handle, "onboarding");
             }
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == PANEL => {
                 let _ = window.hide();
+            }
+            WindowEvent::CloseRequested { .. } if window.label().starts_with("pin-") => {
+                window.app_handle().state::<AppState>().rt().pins.remove(window.label());
+            }
+            WindowEvent::Destroyed if window.label().starts_with("pin-") => {
+                let app = window.app_handle();
+                app.state::<AppState>().rt().pins.remove(window.label());
+                tray::refresh(app);
             }
             WindowEvent::CloseRequested { api, .. } => {
                 // 關視窗只是收起來，App 留在選單列
@@ -186,6 +225,10 @@ fn capture_once(app: &AppHandle, cc: i64) {
         cap.source = if front.is_self { pastes_core::AppInfo { bundle_id: Some(platform::SELF_BUNDLE.into()), name: Some("pastes".into()) } } else { front.app };
     }
     cap.at_ms = now_ms();
+    // 截圖線索：只有圖片時才需要（看系統截圖程式是不是正在執行）
+    if pastes_core::shot::image_only(&cap) {
+        cap.screenshot_hint = platform::screenshot_tool_running();
+    }
     let (settings, decision) = {
         let store = state.store();
         let settings = store.settings().unwrap_or_default();
@@ -209,6 +252,9 @@ fn capture_once(app: &AppHandle, cc: i64) {
             if r.note.is_some() {
                 state.rt().last_note = r.note.clone();
             }
+            if r.is_new && r.kind == pastes_core::Kind::Image {
+                state.rt().ocr_wake = true;
+            }
             let _ = app.emit("clips-changed", r.id);
             tray::refresh(app);
         }
@@ -217,6 +263,46 @@ fn capture_once(app: &AppHandle, cc: i64) {
             eprintln!("[pastes] 記錄失敗：{e:#}");
         }
     }
+}
+
+/// 圖片文字辨識的背景工作：一次做幾張，新的先做；沒事時每 10 秒看一次（有新圖片會立刻醒來）。
+/// 辨識時不鎖資料庫，面板照常可用。
+fn start_ocr(app: AppHandle) {
+    let Some(engine) = platform::ocr_engine() else {
+        eprintln!("[pastes] 這台電腦沒有可用的文字辨識，圖片不會辨識文字");
+        return;
+    };
+    eprintln!("[pastes] 文字辨識：{engine}");
+    std::thread::spawn(move || loop {
+        let state = app.state::<AppState>();
+        let enabled = state.store().settings().map(|s| s.ocr_enabled).unwrap_or(true);
+        let jobs = if enabled { state.store().ocr_pending(4).unwrap_or_default() } else { Vec::new() };
+        if jobs.is_empty() {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(500));
+                if std::mem::take(&mut state.rt().ocr_wake) {
+                    break;
+                }
+            }
+            continue;
+        }
+        for job in jobs {
+            let t = std::time::Instant::now();
+            let (text, status) = match platform::ocr(&job.path) {
+                Ok(t) => (Some(t), "done"),
+                Err(e) => {
+                    eprintln!("[pastes] 第 {} 筆文字辨識失敗：{e:#}", job.id);
+                    (None, "failed")
+                }
+            };
+            if let Err(e) = state.store().set_ocr(job.id, text.as_deref(), status) {
+                eprintln!("[pastes] 存文字辨識結果失敗：{e:#}");
+            }
+            eprintln!("[pastes] 第 {} 筆文字辨識 {status}，{} ms", job.id, t.elapsed().as_millis());
+            let _ = app.emit("clips-changed", job.id);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    });
 }
 
 /// 每小時清掉超過保留天數的紀錄；每 30 秒更新選單列（暫停倒數）。

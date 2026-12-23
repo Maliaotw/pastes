@@ -147,6 +147,7 @@ describe("⌘K 動作選單", () => {
     expect(img.find((a) => a.id === "copyOcr")?.disabled).toBeNull();
     expect(img.find((a) => a.id === "toggleShot")?.label).toBe("取消截圖標記");
     expect(actionsFor(baseClip({ kind: "image", ocr_status: null })).find((a) => a.id === "copyOcr")?.disabled).toBe("還在辨識文字");
+    expect(actionsFor(baseClip({ kind: "image", ocr_status: null }), false).find((a) => a.id === "copyOcr")?.disabled).toBe("文字辨識已在設定裡關閉");
     expect(actionsFor(null)).toEqual([]);
     // 規格要的八個動作都在
     const ids = img.map((a) => a.id);
@@ -170,6 +171,12 @@ describe("日報來源編號命中率", () => {
     const md = "# x\n\n## 今天做了什麼\n- 重啟服務 [#1]\n- 查訂單 [#5][#7]\n- 開會\n## 重要片段\n- SQL [#5]\n## 待辦或未完成\n- 明天對欄位\n";
     expect(citationRate(md)).toEqual({ cited: 3, total: 4 });
     expect(citationRate("## 重要片段\n- 無\n")).toEqual({ cited: 0, total: 0 });
+  });
+  it("和每日總結腳本跑同一份例子（rules/citation_cases.json）", () => {
+    const file = proc.getBuiltinModule("fs").readFileSync(proc.cwd() + "/rules/citation_cases.json", "utf8");
+    const { cases } = JSON.parse(file) as { cases: { name: string; md: string; cited: number; total: number }[] };
+    expect(cases.length).toBeGreaterThan(5);
+    for (const c of cases) expect([c.name, citationRate(c.md)]).toEqual([c.name, { cited: c.cited, total: c.total }]);
   });
 });
 

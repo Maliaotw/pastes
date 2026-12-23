@@ -86,6 +86,54 @@ class RulesTest(unittest.TestCase):
         self.assertEqual([[i.pk for i in c.items] for c in cl], [[1, 2], [3], [4]])
         self.assertEqual(pd.expand_clusters("- x [C1][C3]\n- y [C9]", cl), "- x [#1][#2][#4]\n- y ")
 
+    def test_citation_rate_shared_cases(self):
+        cases = json.loads((ROOT / "rules/citation_cases.json").read_text(encoding="utf-8"))["cases"]
+        for c in cases:
+            with self.subTest(c["name"]):
+                self.assertEqual(pd.citation_rate(c["md"]), (c["cited"], c["total"]))
+
+    def test_clean_citations_drops_made_up_ids(self):
+        out, dropped = pd.clean_citations("- a [#1, #999]\n- b [#888]\n- c [#2]", {1, 2})
+        self.assertEqual(out, "- a [#1]\n- b\n- c [#2]")
+        self.assertEqual(dropped, 2)
+        self.assertEqual(pd.citation_rate("## 今天做了什麼\n" + out), (2, 3))
+
+    def test_cluster_reference_formats(self):
+        import datetime as dt
+        t = dt.datetime(2026, 12, 23, 9, 0)
+        mk = lambda pk, mins, app: pd.Item(pk=pk, when=t + dt.timedelta(minutes=mins), app=app, title="", text=str(pk))
+        cl = pd.make_clusters([mk(1, 0, "A"), mk(2, 40, "B"), mk(3, 80, "C")])
+        for ref in ["[C1, C2]", "[C1、C2]", "[c1][c2]", "[C 1][C 2]", "(C1)(C2)", "（C1）（C2）", "【C1】【C2】", "[C1,C2]"]:
+            with self.subTest(ref):
+                self.assertEqual(pd.expand_clusters(f"- x {ref}", cl), "- x [#1][#2]")
+
+    def test_cluster_digest_keeps_text_and_notes(self):
+        import datetime as dt
+        t = dt.datetime(2026, 12, 23, 9, 0)
+        a = pd.Item(pk=1, when=t, app="iTerm2", title="", text="echo (a) b\nls (x) y")
+        b = pd.Item(pk=2, when=t + dt.timedelta(minutes=1), app="iTerm2", title="", shot=True, images=[("png", b"x")],
+                    note="Grafana 儀表板顯示 5xx 暴增")
+        digest = pd.build_cluster_digest(pd.make_clusters([a, b]), 1500)
+        self.assertIn("echo (a) b", digest, "每一行的內容都要原樣保留")
+        self.assertIn("  ls (x) y", digest)
+        self.assertIn("Grafana", digest, "分群時也要帶上圖片描述")
+        direct, _ = pd.build_digest([a, b], 1500, cite=True)
+        self.assertIn("[#2] [09:01] (iTerm2) 截圖，內容：Grafana", direct)
+
+    def test_long_item_split_repeats_its_number(self):
+        import datetime as dt
+        t = dt.datetime(2026, 12, 23, 9, 0)
+        long_text = "\n".join(f"line {i} " + "x" * 50 for i in range(40))
+        items = [pd.Item(pk=7, when=t, app="iTerm2", title="", text=long_text)]
+        parts = pd.chunks(pd.build_records(items, 100000, cite=True)[0], 800)
+        self.assertGreater(len(parts), 1)
+        for p in parts:
+            self.assertIn("[#7]", p, "切開的每一段都要看得出是哪一筆")
+        clusters = pd.make_clusters(items)
+        parts = pd.chunks(pd.build_cluster_records(clusters, 100000), 800)
+        for p in parts:
+            self.assertIn("[C1]", p)
+
     def test_app_name(self):
         self.assertEqual(pd.app_name("com.googlecode.iterm2"), "iterm2")
         self.assertEqual(pd.app_name("VS Code"), "VS Code")
@@ -161,7 +209,14 @@ class PastesSourceTest(unittest.TestCase):
         import sqlite3
         db = self.home / "pastes.sqlite"
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE clips SET source_app = 'LINE' WHERE text LIKE 'SELECT%'")
+            # 今天從 LINE 複製，之後同一段文字又從終端機複製（clips 記的是最後一次）：今天仍然不總結
+            sel = conn.execute("SELECT id FROM clips WHERE text LIKE 'SELECT%'").fetchone()[0]
+            conn.execute("UPDATE copy_events SET source_app = 'LINE' WHERE clip_id = ?", (sel,))
+            conn.execute("UPDATE clips SET source_app = 'Terminal' WHERE id = ?", (sel,))
+            # 反過來：今天從終端機複製，之後才從 LINE 複製：今天照常總結
+            kube = conn.execute("SELECT id FROM clips WHERE text LIKE 'kubectl%'").fetchone()[0]
+            conn.execute("UPDATE copy_events SET source_app = 'Terminal' WHERE clip_id = ?", (kube,))
+            conn.execute("UPDATE clips SET source_app = 'LINE' WHERE id = ?", (kube,))
             conn.execute("INSERT INTO settings(key, value) VALUES('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                          (json.dumps({"no_summary_apps": ["line"]}),))
         r = self.run_script("--date", dt.date.today().isoformat())
@@ -170,6 +225,8 @@ class PastesSourceTest(unittest.TestCase):
         self.assertEqual(status["clip_count"], 2)
         self.assertEqual(status["hidden"], 1)
         self.assertNotIn("SELECT", FakeOllama.prompts[0]["messages"][-1]["content"])
+        self.assertIn("kubectl", FakeOllama.prompts[0]["messages"][-1]["content"])
+        self.assertIn("(Terminal) 文字：kubectl", FakeOllama.prompts[0]["messages"][-1]["content"], "來源用當天的複製紀錄")
         self.assertIn("1 筆來自不總結的 App", Path(status["path"]).read_text(encoding="utf-8"))
 
     def test_auto_falls_back_to_clusters(self):

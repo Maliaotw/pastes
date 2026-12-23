@@ -93,20 +93,27 @@ export function renderMarkdown(md: string): string {
  * 日報要點帶來源編號的比例：「今天做了什麼」與「重要片段」底下的條列項目裡，有 [#編號] 的有幾點。
  * 規格的目標是八成以上；低於這個比例，每晚腳本的 auto 模式會改用「先分群再總結」。
  */
+// 日報要點的寫法，和 scripts/pastes_daily.py 的 citation_rate 同一套規則；兩邊都跑 rules/citation_cases.json。
+const HEADING_RE = /^(?:#{1,6}\s+(.+?)\s*#*|\*\*(.+?)\*\*\s*[:：]?)$/;
+const BULLET_RE = /^(?:[-*+]\s+|[•・●▪]\s*|\d+[.)．]\s+|\d+、\s*|[（(]\d+[)）]\s*)/;
+const NONE_RE = /^(?:無|沒有|暫無|无)(?:特別|重要)?(?:的)?(?:片段|事項|內容|待辦)?$/;
+
+/** 「今天做了什麼」與「重要片段」底下的要點，有幾點帶 [#編號]。寫「無」的不算一點。 */
 export function citationRate(md: string): { cited: number; total: number } {
   let section = "";
   let cited = 0;
   let total = 0;
   for (const raw of md.split("\n")) {
     const line = raw.trim();
-    const h = line.match(/^##\s+(.+)/);
+    const h = line.match(HEADING_RE);
     if (h) {
-      section = h[1];
+      section = h[1] ?? h[2] ?? "";
       continue;
     }
-    if (!/今天做了什麼|重要片段/.test(section)) continue;
-    if (!/^([-*]|\d+\.)\s+/.test(line)) continue;
-    if (/^([-*]|\d+\.)\s+無\s*$/.test(line)) continue;
+    const b = line.match(BULLET_RE);
+    if (!/今天做了什麼|重要片段/.test(section) || !b) continue;
+    const rest = line.slice(b[0].length).replace(/[\s。.！!（）()]/g, "");
+    if (NONE_RE.test(rest)) continue;
     total++;
     if (citations(line).length) cited++;
   }

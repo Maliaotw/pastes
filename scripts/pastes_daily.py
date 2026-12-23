@@ -128,6 +128,7 @@ class Item:
     text: str | None = None
     images: list[tuple[str, bytes]] = field(default_factory=list)  # (副檔名, 資料)
     files: list[str] = field(default_factory=list)
+    note: str | None = None  # 視覺模型對圖片的描述；兩種總結方式都會帶上
 
 
 def columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -202,6 +203,9 @@ def load_items(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -
     return list(items.values())
 
 
+PASTE_SOURCE = "pastes 貼上"  # 從歷史貼回時 App 記在 copy_events 的來源名稱
+
+
 def open_pastes_db(path: Path) -> sqlite3.Connection:
     if not path.exists():
         fail(f"找不到 pastes 資料庫：{path}\n請確認 pastes App 已經啟動過，或用 --db 指定路徑。")
@@ -229,6 +233,8 @@ def app_matches(rules: list[str], *names: str | None) -> bool:
 def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime,
                       no_summary: list[str] | None = None) -> tuple[list[Item], int]:
     """讀新版 pastes 的資料庫：當天每一次複製都記在 copy_events，同一筆內容只算一次，時間取當天第一次。
+    「記錄但不總結」和來源 App 都看當天的複製紀錄，不看這筆內容最後一次是從哪裡複製的：
+    同一段文字今天從終端機複製、明天又從密碼管理器複製，今天的日報要照今天的來源判斷。
     回傳 (紀錄, 因為「記錄但不總結」略過的筆數)。"""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"clips", "copy_events", "blobs"} <= tables:
@@ -236,22 +242,34 @@ def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.date
     s_ms = int(start.timestamp() * 1000)
     e_ms = int(end.timestamp() * 1000)
     shot_col = "c.shot" if "SHOT" in columns(conn, "clips") else "0"
-    q = f"""SELECT c.id, MIN(e.at), COALESCE(c.source_app, c.source_bundle, ''), c.kind, c.text,
-                  COUNT(e.id), GROUP_CONCAT(DISTINCT e.source_app), c.source_bundle, {shot_col}
+    q = f"""SELECT c.id, e.at, e.source_app, c.source_app, c.source_bundle, c.kind, c.text, {shot_col}
            FROM copy_events e JOIN clips c ON c.id = e.clip_id
            WHERE e.at >= ? AND e.at < ?
-           GROUP BY c.id ORDER BY MIN(e.at)"""
+           ORDER BY e.at, e.id"""
+    days: dict[int, dict] = {}
+    for cid, at, ev_app, clip_app, bundle, kind, text, shot in conn.execute(q, (s_ms, e_ms)):
+        d = days.setdefault(cid, {"at": at, "apps": [], "clip_app": clip_app, "bundle": bundle,
+                                  "kind": kind, "text": text, "shot": shot})
+        if ev_app and ev_app not in d["apps"]:
+            d["apps"].append(ev_app)
     items: list[Item] = []
     hidden = 0
-    for cid, at, app, kind, text, n, event_apps, bundle, shot in conn.execute(q, (s_ms, e_ms)):
-        if no_summary and app_matches(no_summary, app, bundle):
+    for cid, d in days.items():
+        real = [a for a in d["apps"] if a != PASTE_SOURCE]
+        # bundle id 只記在 clips 上，是「最後一次」的來源；只有那個 App 今天也複製過時才拿來比
+        bundle = d["bundle"] if d["clip_app"] in real else None
+        if no_summary and (any(app_matches(no_summary, a) for a in real) or app_matches(no_summary, bundle)):
             hidden += 1
             continue
-        when = dt.datetime.fromtimestamp(at / 1000).astimezone()
-        # 從歷史貼回的事件，來源標成 pastes 貼上
-        if event_apps and event_apps == "pastes 貼上":
+        when = dt.datetime.fromtimestamp(d["at"] / 1000).astimezone()
+        if real:
+            app = real[0]
+        elif d["apps"]:
             app = "從 pastes 歷史貼上"
-        it = Item(pk=cid, when=when, app=app or "", title="", shot=bool(shot))
+        else:
+            app = d["clip_app"] or d["bundle"] or ""
+        it = Item(pk=cid, when=when, app=app, title="", shot=bool(d["shot"]))
+        kind, text = d["kind"], d["text"]
         if kind == "file":
             it.files = [line for line in (text or "").splitlines() if line]
         elif kind == "image":
@@ -294,23 +312,50 @@ def app_name(app: str) -> str:
     return app
 
 
-def build_digest(items: list[Item], max_chars_per_item: int, cite: bool = False) -> tuple[str, int]:
-    lines, redacted = [], 0
+@dataclass
+class Record:
+    """送給模型的一段內容。內容太長要切段時，接續的段落開頭重複 cont，模型才知道這段屬於哪個編號。"""
+    lines: list[str]
+    cont: str
+
+
+def item_lines(it: Item, head: str, max_chars_per_item: int) -> tuple[list[str], int]:
+    out, redacted = [], 0
+    if it.text:
+        body, n = redact(it.text.strip())
+        redacted += n
+        if len(body) > max_chars_per_item:
+            body = body[:max_chars_per_item] + f"…（截斷，原長 {len(body)} 字）"
+        out.append(f"{head} 文字：{body}")
+    for _ in it.images:
+        line = f"{head} {'截圖' if it.shot else '圖片'}"
+        if it.note:
+            line += f"，內容：{it.note}"
+        out.append(line)
+    for f in it.files:
+        out.append(f"{head} 檔案：{Path(f.replace('file://', '')).name}")
+    # 文字本身有換行時，一筆會占好幾行
+    return "\n".join(out).splitlines(), redacted
+
+
+def build_records(items: list[Item], max_chars_per_item: int, cite: bool = False) -> tuple[list[Record], int]:
+    records, redacted = [], 0
     for it in items:
         head = f"[{it.when.strftime('%H:%M')}] ({app_name(it.app)})"
+        cont = f"（接上一段）[{it.when.strftime('%H:%M')}]"
         if cite:
             head = f"[#{it.pk}] " + head
-        if it.text:
-            body, n = redact(it.text.strip())
-            redacted += n
-            if len(body) > max_chars_per_item:
-                body = body[:max_chars_per_item] + f"…（截斷，原長 {len(body)} 字）"
-            lines.append(f"{head} 文字：{body}")
-        for _ in it.images:
-            lines.append(f"{head} {'截圖' if it.shot else '圖片'}")
-        for f in it.files:
-            lines.append(f"{head} 檔案：{Path(f.replace('file://', '')).name}")
-    return "\n".join(lines), redacted
+            cont = f"（接上一段）[#{it.pk}]"
+        lines, n = item_lines(it, head, max_chars_per_item)
+        redacted += n
+        if lines:
+            records.append(Record(lines, cont))
+    return records, redacted
+
+
+def build_digest(items: list[Item], max_chars_per_item: int, cite: bool = False) -> tuple[str, int]:
+    records, redacted = build_records(items, max_chars_per_item, cite)
+    return "\n".join(line for r in records for line in r.lines), redacted
 
 
 SYSTEM_PROMPT = """你是使用者的工作日誌助理。下面是使用者今天複製到剪貼簿的內容（依時間排序，括號內是來源 App）。
@@ -360,22 +405,27 @@ def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None =
         fail(f"連不到 Ollama（{OLLAMA_URL}）：{exc}\n請確認 Ollama 已啟動（ollama serve），並已執行 `ollama pull {model}`。")
 
 
-def chunks(text: str, size: int) -> list[str]:
+def chunks(records: list[Record], size: int) -> list[str]:
+    """依行切段，每段約 size 字。一筆內容被切開時，下一段開頭重複它的編號。"""
     out, buf, n = [], [], 0
-    for line in text.splitlines():
-        if n + len(line) > size and buf:
-            out.append("\n".join(buf))
-            buf, n = [], 0
-        buf.append(line)
-        n += len(line) + 1
+    for r in records:
+        for i, line in enumerate(r.lines):
+            if n + len(line) > size and buf:
+                out.append("\n".join(buf))
+                buf, n = [], 0
+                if i > 0:
+                    buf.append(r.cont)
+                    n += len(r.cont) + 1
+            buf.append(line)
+            n += len(line) + 1
     if buf:
         out.append("\n".join(buf))
     return out
 
 
-def summarize(digest: str, model: str, chunk_chars: int, cite: bool = False) -> str:
+def summarize(records: list[Record], model: str, chunk_chars: int, cite: bool = False) -> str:
     system = SYSTEM_PROMPT + (CITE_RULE if cite else "")
-    parts = chunks(digest, chunk_chars)
+    parts = chunks(records, chunk_chars)
     if len(parts) == 1:
         return ollama_chat(model, parts[0], system)
     # 內容太長：先分段摘要，再合併
@@ -388,26 +438,50 @@ def summarize(digest: str, model: str, chunk_chars: int, cite: bool = False) -> 
     return ollama_chat(model, merged, system + "\n（輸入是分段重點，請合併成一份，保留 [#編號]。）")
 
 
+# 日報要點的寫法。App（ui/src/lib/markdown.ts）用同一套規則，兩邊都跑 rules/citation_cases.json 的例子。
 CITE_RE = re.compile(r"\[#\d+(?:\s*[,，、]\s*#\d+)*\]")
-BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+\.)\s+")
+HEADING_RE = re.compile(r"^(?:#{1,6}\s+(.+?)\s*#*|\*\*(.+?)\*\*\s*[:：]?)$")
+BULLET_RE = re.compile(r"^(?:[-*+]\s+|[•・●▪]\s*|\d+[.)．]\s+|\d+、\s*|[（(]\d+[)）]\s*)")
+NONE_RE = re.compile(r"^(?:無|沒有|暫無|无)(?:特別|重要)?(?:的)?(?:片段|事項|內容|待辦)?$")
+CITED_SECTIONS = re.compile("今天做了什麼|重要片段")
 
 
 def citation_rate(md: str) -> tuple[int, int]:
-    """「今天做了什麼」與「重要片段」底下的條列項目，有幾點帶 [#編號]。和 App 的算法相同。"""
+    """「今天做了什麼」與「重要片段」底下的要點，有幾點帶 [#編號]。寫「無」的不算一點。"""
     section, cited, total = "", 0, 0
     for raw in md.splitlines():
         line = raw.strip()
-        if line.startswith("## "):
-            section = line[3:]
+        h = HEADING_RE.match(line)
+        if h:
+            section = h.group(1) or h.group(2) or ""
             continue
-        if not re.search("今天做了什麼|重要片段", section) or not BULLET_RE.match(line):
+        m = BULLET_RE.match(line)
+        if not CITED_SECTIONS.search(section) or not m:
             continue
-        if re.fullmatch(r"(?:[-*]|\d+\.)\s+無\s*", line):
+        rest = re.sub(r"[\s。.！!（）()]", "", line[m.end():])
+        if NONE_RE.match(rest):
             continue
         total += 1
         if CITE_RE.search(line):
             cited += 1
     return cited, total
+
+
+def clean_citations(md: str, valid: set[int]) -> tuple[str, int]:
+    """只留下當天真的有的編號（模型偶爾會編號碼），寫成 [#1][#3]。回傳 (結果, 拿掉幾個)。"""
+    dropped = 0
+
+    def sub(m: re.Match) -> str:
+        nonlocal dropped
+        ids = [int(x) for x in re.findall(r"#(\d+)", m.group(0))]
+        keep = [i for i in ids if i in valid]
+        dropped += len(ids) - len(keep)
+        return "".join(f"[#{i}]" for i in keep)
+
+    out = CITE_RE.sub(sub, md)
+    # 拿掉編號後留下的行尾空白
+    out = re.sub(r"[ \t]+$", "", out, flags=re.M)
+    return out, dropped
 
 
 @dataclass
@@ -429,15 +503,21 @@ def make_clusters(items: list[Item], gap_min: int = 15, max_size: int = 8) -> li
     return out
 
 
-def build_cluster_digest(clusters: list[Cluster], max_chars_per_item: int) -> str:
-    blocks = []
+def build_cluster_records(clusters: list[Cluster], max_chars_per_item: int) -> list[Record]:
+    records = []
     for c in clusters:
         first, last = c.items[0].when.strftime("%H:%M"), c.items[-1].when.strftime("%H:%M")
         span = first if first == last else f"{first}–{last}"
-        body, _ = build_digest(c.items, max_chars_per_item)
-        inner = "\n".join("  " + line.split(") ", 1)[-1] for line in body.splitlines())
-        blocks.append(f"[C{c.cid}] {span} ({app_name(c.items[0].app)}) {len(c.items)} 筆：\n{inner}")
-    return "\n".join(blocks)
+        lines = [f"[C{c.cid}] {span} ({app_name(c.items[0].app)}) {len(c.items)} 筆："]
+        for it in c.items:
+            body, _ = item_lines(it, f"[{it.when.strftime('%H:%M')}]", max_chars_per_item)
+            lines += ["  " + line for line in body]
+        records.append(Record(lines, f"[C{c.cid}]（接上一段）"))
+    return records
+
+
+def build_cluster_digest(clusters: list[Cluster], max_chars_per_item: int) -> str:
+    return "\n".join(line for r in build_cluster_records(clusters, max_chars_per_item) for line in r.lines)
 
 
 CLUSTER_RULE = """
@@ -445,24 +525,30 @@ CLUSTER_RULE = """
 一定要附上它根據的群編號，原樣寫出，例如：查訂單狀態並匯出報表 [C3][C5]。不要自己編號碼。"""
 
 
+# 模型會寫成 [C3]、[C1, C2]、[C1、C2]、[c1]、[C 1]、(C1)、（C1）、【C1】
+CLUSTER_REF_RE = re.compile(
+    r"[\[（(【]\s*[Cc]\s*\d+(?:\s*[,，、/]\s*[Cc]?\s*\d+)*\s*[\]）)】]")
+
+
 def expand_clusters(md: str, clusters: list[Cluster], per_cluster: int = 5) -> str:
     """把 [C3] 換回那一群原始紀錄的 [#編號]（每群最多 per_cluster 個）；不存在的群編號拿掉。"""
     by_id = {c.cid: c for c in clusters}
 
     def sub(m: re.Match) -> str:
-        c = by_id.get(int(m.group(1)))
-        if not c:
-            return ""
-        return "".join(f"[#{it.pk}]" for it in c.items[:per_cluster])
+        out = []
+        for n in re.findall(r"\d+", m.group(0)):
+            c = by_id.get(int(n))
+            if c:
+                out += [f"[#{it.pk}]" for it in c.items[:per_cluster]]
+        return "".join(out)
 
-    return re.sub(r"\[C(\d+)\]", sub, md)
+    return CLUSTER_REF_RE.sub(sub, md)
 
 
 def summarize_clustered(items: list[Item], model: str, chunk_chars: int, max_chars_per_item: int) -> str:
     clusters = make_clusters(items)
-    digest = build_cluster_digest(clusters, max_chars_per_item)
     system = SYSTEM_PROMPT + CLUSTER_RULE
-    parts = chunks(digest, chunk_chars)
+    parts = chunks(build_cluster_records(clusters, max_chars_per_item), chunk_chars)
     if len(parts) == 1:
         out = ollama_chat(model, parts[0], system)
     else:
@@ -473,16 +559,16 @@ def summarize_clustered(items: list[Item], model: str, chunk_chars: int, max_cha
     return expand_clusters(out, clusters)
 
 
-def describe_images(items: list[Item], model: str, limit: int) -> list[str]:
-    """選用：用本機視覺模型描述圖片。用 macOS 內建的 sips 縮圖，不需要額外套件。"""
-    notes = []
+def describe_images(items: list[Item], model: str, limit: int) -> int:
+    """選用：用本機視覺模型描述圖片，寫進 Item.note。用 macOS 內建的 sips 縮圖，不需要額外套件。回傳描述了幾張。"""
+    done = 0
     sips = shutil.which("sips")
     for it in items:
         for ext, data in it.images:
             if not data:
                 continue
-            if len(notes) >= limit:
-                return notes
+            if done >= limit:
+                return done
             with tempfile.TemporaryDirectory() as td:
                 src = Path(td) / f"in.{ext}"
                 src.write_bytes(data)
@@ -493,8 +579,9 @@ def describe_images(items: list[Item], model: str, limit: int) -> list[str]:
                 img = (out if out.exists() else src).read_bytes()
             desc = ollama_chat(model, "用一句繁體中文描述這張截圖的內容（是什麼畫面、在做什麼）。", "你是看圖助理。",
                                images=[base64.b64encode(img).decode()], timeout=300)
-            notes.append(f"[#{it.pk}] [{it.when.strftime('%H:%M')}] ({app_name(it.app)}) 圖片內容：{desc}")
-    return notes
+            it.note = " ".join(desc.split())
+            done += 1
+    return done
 
 
 def main() -> None:
@@ -553,14 +640,13 @@ def main() -> None:
         folder = archive(items, args.archive_dir, day)
         print(f"已封存 {len(items)} 筆到 {folder}")
 
-    digest, redacted = build_digest(items, args.max_chars_per_item, cite=cite)
     n_text = sum(1 for it in items if it.text or it.files)
     n_img = sum(len(it.images) for it in items)
 
     if args.vision_model and n_img and not args.dry_run:
-        notes = describe_images(items, args.vision_model, args.max_images)
-        if notes:
-            digest += "\n" + "\n".join(notes)
+        describe_images(items, args.vision_model, args.max_images)
+    records, redacted = build_records(items, args.max_chars_per_item, cite=cite)
+    digest = "\n".join(line for r in records for line in r.lines)
 
     if args.dry_run:
         print(f"# {day}：{n_text} 筆文字、{n_img} 張圖片、遮蔽 {redacted} 處"
@@ -569,20 +655,27 @@ def main() -> None:
         return
 
     strategy_used = None
+    valid_ids = {it.pk for it in items}
     if not items:
         summary = "這天沒有剪貼簿紀錄。"
     elif cite and args.strategy == "cluster":
         summary, strategy_used = summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item), "cluster"
     else:
-        summary, strategy_used = summarize(digest, args.model, args.chunk_chars, cite=cite), "direct"
+        summary, strategy_used = summarize(records, args.model, args.chunk_chars, cite=cite), "direct"
+        if cite:
+            summary, _ = clean_citations(summary, valid_ids)
         if cite and args.strategy == "auto":
             cited, total = citation_rate(summary)
-            if total and cited / total < 0.8:
+            # 一點要點都認不出來（格式跑掉）也算不及格
+            if not total or cited / total < 0.8:
                 print(f"帶來源編號的要點只有 {cited}/{total}，改用先分群再總結", file=sys.stderr)
-                alt = summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item)
+                alt, _ = clean_citations(
+                    summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item), valid_ids)
                 a_cited, a_total = citation_rate(alt)
-                if a_total and a_cited / a_total > cited / total:
+                if a_total and a_cited / a_total > (cited / total if total else 0):
                     summary, strategy_used = alt, "cluster"
+    if cite and strategy_used == "cluster" and args.strategy == "cluster":
+        summary, _ = clean_citations(summary, valid_ids)
     cited, points = citation_rate(summary) if cite else (0, 0)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

@@ -131,4 +131,16 @@ fn squeeze_cjk_spaces(s: &str) -> String {
 }
 
 pub const LEVEL_PIN: isize = 3;
-pub const LEVEL_PANEL: isize = 8;
+
+/// 只有 macOS 需要額外設定面板視窗。
+pub fn prepare_panel(_win: &tauri::WebviewWindow) {}
+
+pub fn panel_state(_win: &tauri::WebviewWindow) -> String {
+    String::new()
+}
+
+pub fn panel_is_nonactivating(_win: &tauri::WebviewWindow) -> bool {
+    false
+}
+
+pub fn make_key_without_activating(_win: &tauri::WebviewWindow) {}

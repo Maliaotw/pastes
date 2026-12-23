@@ -82,6 +82,9 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let handle = app.handle().clone();
+            if let Some(panel) = handle.get_webview_window(PANEL) {
+                platform::prepare_panel(&panel);
+            }
             let state = handle.state::<AppState>();
             let (settings, blob_dir) = {
                 let store = state.store();
@@ -95,10 +98,8 @@ pub fn run() {
                 state.rt().last_note = Some(format!("快捷鍵 {} 註冊失敗：{e}。請到設定換一組。", settings.hotkey));
             }
             tray::create(&handle)?;
-            // 快速面板也要能蓋在全螢幕 App 上（tauri #9557 的補救，要在 Mac 上驗證）
-            if let Some(panel) = handle.get_webview_window(PANEL) {
-                platform::float_window(&panel, platform::LEVEL_PANEL);
-            }
+            // 快速面板蓋在全螢幕 App 上的設定在上面的 prepare_panel（NSPanel + MoveToActiveSpace，已在 Mac CI 驗過）。
+            // 不能再呼叫 float_window：它會加回 CanJoinAllSpaces，和 MoveToActiveSpace 互斥，CI 比較過這個組合叫不出面板。
             start_watcher(handle.clone());
             start_ocr(handle.clone());
             start_housekeeping(handle.clone());
@@ -123,6 +124,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == PANEL => {
+                if std::env::var_os("PASTES_DEBUG_PANEL").is_some() {
+                    eprintln!("[pastes] 面板失去焦點，收起");
+                }
                 let _ = window.hide();
             }
             WindowEvent::CloseRequested { .. } if window.label().starts_with("pin-") => {
@@ -167,7 +171,23 @@ pub fn toggle_panel(app: &AppHandle) {
     }
     center_on_cursor_monitor(&panel);
     let _ = panel.show();
-    let _ = panel.set_focus();
+    // 面板是 NSPanel 後，仍用 set_focus（會啟動 App）：CI 上比較過，全螢幕 App 上兩種都叫得出面板、打得了字，
+    // 但不啟動 App 時，用過選單列或輔助使用工具查詢後，面板會失去 key window 而被收起。
+    // PASTES_PANEL_FOCUS=key 可改成不啟動 App 的做法（Spotlight 式）比較。
+    if platform::panel_is_nonactivating(&panel) && std::env::var("PASTES_PANEL_FOCUS").as_deref() == Ok("key") {
+        platform::make_key_without_activating(&panel);
+    } else {
+        let _ = panel.set_focus();
+    }
+    if std::env::var_os("PASTES_DEBUG_PANEL").is_some() {
+        eprintln!("[pastes] 面板顯示後：{}", platform::panel_state(&panel));
+        let p2 = panel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let p3 = p2.clone();
+            let _ = p2.run_on_main_thread(move || eprintln!("[pastes] 面板 400ms 後：{}", platform::panel_state(&p3)));
+        });
+    }
     let _ = app.emit_to(PANEL, "panel-shown", ());
 }
 

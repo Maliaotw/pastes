@@ -22,7 +22,7 @@
         "visible": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "visibleOnAllWorkspaces": true,
+        "visibleOnAllWorkspaces": false,
         "shadow": true,
         "focus": true,
         "center": true

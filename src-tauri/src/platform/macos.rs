@@ -8,7 +8,9 @@ use super::Frontmost;
 use anyhow::{anyhow, Result};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSRunningApplication, NSWorkspace};
+use objc2::{ClassType, MainThreadOnly};
+use objc2_app_kit::{NSApplicationActivationOptions, NSPanel, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSResponder, NSRunningApplication, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace};
+use objc2_foundation::NSObject;
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
 use pastes_core::{AppInfo, Capture, ClipPayload, ImageData};
 use std::ffi::c_void;
@@ -168,6 +170,126 @@ pub fn activate(pid: i32) {
     }
 }
 
+/// 讓快速面板也能出現在全螢幕 App 的畫面上。
+///
+/// 全螢幕 App 佔自己的 Space。Tauri 的 `visibleOnAllWorkspaces` 只設 CanJoinAllSpaces，加上
+/// FullScreenAuxiliary 後 CI 量到面板 visible、也成了 key window，但 isOnActiveSpace 仍是 false
+/// （被放在別的 Space，tauri-apps/tauri#9557）。alwaysOnTop 給的 NSFloatingWindowLevel 也比全螢幕內容低。
+///
+/// `PASTES_PANEL_MODE` 可選做法（驗證腳本用來比較）：
+/// - `join`：CanJoinAllSpaces + FullScreenAuxiliary
+/// - `move`：MoveToActiveSpace + FullScreenAuxiliary（叫出時移到目前的 Space）
+/// - `panel`（預設）：`move` 再把視窗換成 non-activating NSPanel，Spotlight、Raycast、Maccy 都是這種視窗
+///
+/// 層級一律設成 kCGScreenSaverWindowLevel（1000）。面板失焦就收起，不會一直蓋住別的東西。
+/// 必須在主執行緒呼叫（Tauri 的 setup 就是）。
+pub fn prepare_panel(win: &tauri::WebviewWindow) {
+    let ptr = match win.ns_window() {
+        Ok(p) if !p.is_null() => p,
+        Ok(_) => return eprintln!("[pastes] 面板沒有 NSWindow，全螢幕 App 上可能叫不出來"),
+        Err(e) => return eprintln!("[pastes] 取不到面板的 NSWindow（{e}），全螢幕 App 上可能叫不出來"),
+    };
+    let mut mode = std::env::var("PASTES_PANEL_MODE").unwrap_or_else(|_| "panel".into());
+    if mode == "panel" {
+        // 換 class 只改物件的 isa，記憶體不動：新 class 的實例不能比原本大，否則 NSPanel 自己的欄位
+        // 會蓋到 tao 的 WindowState 或寫出範圍。不成立就退回 move。
+        // 換掉後 tao 的 TaoWindow 覆寫（sendEvent 拖曳、setStyleMask 縮放鍵、依 focusable 決定能否成為
+        // key window）不再生效；面板無邊框、不拖曳、不用 set_focusable，所以沒有影響。
+        let panel_cls = PastesPanel::class();
+        let cur = unsafe { object_getClass(ptr) };
+        let (new_size, cur_size) = unsafe { (class_getInstanceSize((panel_cls as *const objc2::runtime::AnyClass).cast()), class_getInstanceSize(cur)) };
+        if new_size <= cur_size {
+            unsafe { object_setClass(ptr, (panel_cls as *const objc2::runtime::AnyClass).cast()) };
+        } else {
+            eprintln!("[pastes] NSPanel 實例比原本的視窗大（{new_size} > {cur_size}），不換成 NSPanel，改用 move");
+            mode = "move".into();
+        }
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    let base = unsafe { ns.collectionBehavior() } & !(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::MoveToActiveSpace);
+    let space = if mode == "join" { NSWindowCollectionBehavior::CanJoinAllSpaces } else { NSWindowCollectionBehavior::MoveToActiveSpace };
+    unsafe {
+        ns.setCollectionBehavior(base | space | NSWindowCollectionBehavior::FullScreenAuxiliary);
+        ns.setLevel(K_CG_SCREEN_SAVER_WINDOW_LEVEL);
+        if mode == "panel" {
+            ns.setStyleMask(ns.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+            // NSPanel 預設 App 一失去 active 就自動藏起來；收起只交給我們自己的失焦處理
+            let panel: &NSPanel = &*(ptr.cast::<NSPanel>());
+            panel.setHidesOnDeactivate(false);
+        }
+    }
+    eprintln!("[pastes] 面板模式 {mode}");
+}
+
+objc2::define_class!(
+    // SAFETY：只覆寫兩個不碰實例變數的方法，沒有 Drop。
+    #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PastesPanel"]
+    struct PastesPanel;
+
+    impl PastesPanel {
+        /// 沒有標題列的 NSPanel 預設不能成為 key window，那樣打不了字。
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+#[link(name = "objc", kind = "dylib")]
+extern "C" {
+    fn object_setClass(obj: *mut c_void, cls: *const c_void) -> *const c_void;
+    fn object_getClass(obj: *const c_void) -> *const c_void;
+    fn class_getInstanceSize(cls: *const c_void) -> usize;
+}
+
+/// 面板現在是不是 non-activating NSPanel（叫出時不用啟動整個 App）。
+pub fn panel_is_nonactivating(win: &tauri::WebviewWindow) -> bool {
+    let Ok(ptr) = win.ns_window() else { return false };
+    if ptr.is_null() {
+        return false;
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    unsafe { ns.styleMask() }.contains(NSWindowStyleMask::NonactivatingPanel)
+}
+
+/// 讓面板成為 key window 並放到最前面，不啟動整個 App（Spotlight 的做法）。
+pub fn make_key_without_activating(win: &tauri::WebviewWindow) {
+    let Ok(ptr) = win.ns_window() else { return };
+    if ptr.is_null() {
+        return;
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    unsafe { ns.makeKeyAndOrderFront(None) };
+}
+
+const K_CG_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;
+
+/// 診斷用：面板視窗目前的狀態（看得到嗎、在目前的 Space 嗎、是不是 key window、層級）。
+pub fn panel_state(win: &tauri::WebviewWindow) -> String {
+    let Ok(ptr) = win.ns_window() else { return "沒有 NSWindow".into() };
+    if ptr.is_null() {
+        return "沒有 NSWindow".into();
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    unsafe {
+        format!(
+            "visible={} onActiveSpace={} key={} level={} behavior={:#x}",
+            ns.isVisible(),
+            ns.isOnActiveSpace(),
+            ns.isKeyWindow(),
+            ns.level(),
+            ns.collectionBehavior().0
+        )
+    }
+}
+
 // ---------- CoreGraphics / Accessibility FFI ----------
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -313,7 +435,6 @@ pub fn float_over_fullscreen(ns_window: *mut c_void, level: isize) {
 
 /// 一般置頂（釘圖）與快速面板的視窗層級。
 pub const LEVEL_PIN: isize = 3; // NSFloatingWindowLevel
-pub const LEVEL_PANEL: isize = 8; // NSModalPanelWindowLevel，蓋過釘圖
 
 #[cfg(test)]
 mod tests {

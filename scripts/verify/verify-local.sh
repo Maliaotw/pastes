@@ -13,7 +13,7 @@
 #
 # 用 App 的驗證通道（PASTES_VERIFY_CMDS，見 src-tauri/src/verify.rs）代替按快捷鍵與點選單列，
 # 走的是同一段程式。要真的按鍵、貼到別的 App、看畫面的項目，列在 README「手動驗收」。
-# 每項一列 results.tsv：編號、pass/fail、說明。編號對應 README 驗收步驟（P1-、P2- 開頭）。
+# 每項一列 results.tsv：編號、pass/fail/skip、說明。編號對應 README 驗收步驟（P1-、P2- 開頭）。
 
 set -u
 export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
@@ -41,6 +41,7 @@ log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 result() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$RES"; log "== $1 $2：$3"; }
 pass() { result "$1" pass "$2"; }
 fail() { result "$1" fail "$2"; }
+skip() { result "$1" skip "$2"; }
 sql() { sqlite3 -batch -noheader "$DB" "$1" 2>>"$LOG"; }
 q() { printf "%s" "$1" | sed "s/'/''/g"; }
 
@@ -54,6 +55,13 @@ cat >"$FSAPP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>wintool</string><key>CFBundleIdentifier</key><string>tw.maliao.pastes.verify-fullscreen</string><key>CFBundleName</key><string>wintool</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
 EOF
+# 模擬系統截圖程式：一個短暫執行就結束的 App，App 用 PASTES_SCREENSHOT_BUNDLES 把它當成截圖程式
+SHOTAPP=$OUT/work/FakeScreenshot.app; SHOTID=tw.maliao.pastes.verify-screenshot
+mkdir -p "$SHOTAPP/Contents/MacOS" && cp "$OUT/work/wintool" "$SHOTAPP/Contents/MacOS/wintool"
+cat >"$SHOTAPP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>wintool</string><key>CFBundleIdentifier</key><string>$SHOTID</string><key>CFBundleName</key><string>FakeScreenshot</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>
+PLIST
 P() { "$OUT/work/pbtool" "$PB" "$@"; }
 WT() { "$OUT/work/wintool" "$@"; }
 
@@ -89,10 +97,10 @@ vcmd() {
 # ---------- 開 App ----------
 mkdir -p "$HOME_DIR"
 log "啟動 ${APP}（PASTES_HOME=${HOME_DIR}，剪貼簿 ${PB}）"
-PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
+PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_SCREENSHOT_BUNDLES="$SHOTID" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
   "$APP/Contents/MacOS/pastes" >"$OUT/app.log" 2>"$ERR" &
 PID=$!
-cleanup() { kill "$PID" 2>/dev/null; pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; }
+cleanup() { kill "$PID" 2>/dev/null; pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; pkill -f "$SHOTAPP/Contents/MacOS/wintool" 2>/dev/null; }
 trap cleanup EXIT
 for _ in $(seq 1 50); do [ -f "$DB" ] && grep -q '面板模式' "$ERR" 2>/dev/null && break; sleep 0.2; done
 sleep 1
@@ -185,6 +193,14 @@ if [ -n "$zh" ]; then
   else fail P2-ocr "報表=${s1} connection=${s2} abc12345=${s3} 圖中文字=${om}"; fi
 else fail P2-ocr "10 秒內沒有辨識出「報表」：$(sql "select ocr_status||' '||coalesce(ocr_masked,'') from clips where kind='image' order by id desc limit 1")"; fi
 
+# ⌃⇧⌘4：截圖程式框選時一直開著，寫進剪貼簿後馬上結束，監看讀到圖片時它已經不在了
+open -n "$SHOTAPP" --args linger 1; sleep 1.6
+running=$(pgrep -f "$SHOTAPP/Contents/MacOS/wintool" >/dev/null && echo 還在 || echo 已結束)
+P image "$FIX/shot_sample.png"; sleep 1
+sh=$(sql "select shot from clips where kind='image' order by last_seen desc limit 1")
+[ "$sh" = 1 ] && pass P2-shot "截圖程式剛結束（${running}）時剪貼簿出現的純圖片標成截圖" || fail P2-shot "截圖程式剛結束（${running}）時出現的圖片 shot=${sh}，沒有標成截圖"
+sleep 3.5   # 超過 3 秒，之後的圖片不再算截圖
+
 P image-url "$FIX/wrapped_token.png" 'https://example.com/a.png'; sleep 1
 sh=$(sql "select shot from clips where kind='image' order by last_seen desc limit 1")
 [ "$sh" = 0 ] && pass P2-shot-web "附網址的圖片（瀏覽器「拷貝影像」）不標成截圖" || fail P2-shot-web "附網址的圖片 shot=${sh}"
@@ -201,12 +217,16 @@ pin_on=$(WT onscreen "$PID" | awk '$1==3' | wc -l | tr -d ' ')
 panel_after=$(WT onscreen "$PID" | awk '$1==1000' | wc -l | tr -d ' ')
 fs_after=$(WT fullscreen-on)
 log "全螢幕：全螢幕 App=${fs}/${fs_after}，面板在畫面上=${panel_on}，釘圖=${pinr} 在畫面上=${pin_on}，釘圖後面板=${panel_after}"
-if [ "$fs" = yes ] && [ "$fs_after" = yes ] && [ "$panel_on" -ge 1 ] && [ "$pin_on" -ge 1 ] && [ "$panel_after" = 0 ]; then
+if [ "$fs" != yes ]; then
+  # macOS 14 起是合作式啟動：使用者正在用別的 App 時，測試 App 到不了前景、切不了全螢幕
+  skip P2-fullscreen "測試 App 沒能切成全螢幕（使用者正在用 $(osascript -e 'tell application "System Events" to name of first process whose frontmost is true' 2>/dev/null)，macOS 不讓它到前景）。電腦閒置時再跑一次"
+elif [ "$fs" = yes ] && [ "$fs_after" = yes ] && [ "$panel_on" -ge 1 ] && [ "$pin_on" -ge 1 ] && [ "$panel_after" = 0 ]; then
   pass P2-fullscreen "全螢幕 App 前景時：叫出的面板在同一個畫面上；⌘T 後面板收起、釘圖出現在全螢幕畫面上，全螢幕 App 還在前面"
 else fail P2-fullscreen "全螢幕 App=${fs}/${fs_after}，面板 ${panel_on}，釘圖（${pinr}）${pin_on}，釘圖後面板 ${panel_after}"; fi
 pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; sleep 2
 pin_still=$(WT onscreen "$PID" | awk '$1==3' | wc -l | tr -d ' ')
-[ "$pin_still" -ge 1 ] && pass P2-pin-spaces "離開全螢幕回到一般桌面，釘圖還在（出現在所有桌面）" || fail P2-pin-spaces "離開全螢幕後釘圖不在畫面上"
+if [ "$fs" != yes ]; then skip P2-pin-spaces "全螢幕那一項沒跑成"
+else [ "$pin_still" -ge 1 ] && pass P2-pin-spaces "離開全螢幕回到一般桌面，釘圖還在（出現在所有桌面）" || fail P2-pin-spaces "離開全螢幕後釘圖不在畫面上"; fi
 
 # ---------- 資料 ----------
 LEG=$OUT/work/legacy; mkdir -p "$LEG/20261201" "$LEG/20261202"
@@ -224,6 +244,6 @@ worst=$(grep '^搜尋' "$OUT/bench.txt" | awk '{print $(NF-1)}' | sort -n | tail
 if [ -n "$worst" ] && awk -v w="$worst" 'BEGIN{exit !(w < 100)}'; then pass P1-27 "10 萬筆搜尋最慢 ${worst} ms（目標 100 ms 以內）"; else fail P1-27 "最慢 ${worst:-?} ms：$(tr '\n' ' ' <"$OUT/bench.txt")"; fi
 
 vcmd quit >/dev/null; sleep 1
-np=$(awk -F'\t' '$2=="pass"' "$RES" | wc -l | tr -d ' '); nf=$(awk -F'\t' '$2=="fail"' "$RES" | wc -l | tr -d ' ')
-log "完成：${np} pass、${nf} fail。結果 $RES"
+np=$(awk -F'\t' '$2=="pass"' "$RES" | wc -l | tr -d ' '); nf=$(awk -F'\t' '$2=="fail"' "$RES" | wc -l | tr -d ' '); ns=$(awk -F'\t' '$2=="skip"' "$RES" | wc -l | tr -d ' ')
+log "完成：${np} pass、${nf} fail、${ns} skip。結果 $RES"
 [ "$nf" = 0 ]

@@ -226,13 +226,19 @@ fn start_watcher(app: AppHandle) {
         // 監看剛好落在中間會讀到空的，內容寫好後 changeCount 不會再變，不重讀這次複製就整個漏掉
         // （CI 的 macos-26 漏記過一筆 pbcopy）。
         let mut retry_until: Option<std::time::Instant> = None;
+        // 截圖程式最後一次被看到在執行的時間：⌃⇧⌘4 寫完剪貼簿它就結束，讀到圖片時常常已經不在了
+        let mut shot_tool_seen: Option<i64> = None;
         loop {
             std::thread::sleep(interval);
+            if platform::screenshot_tool_running() {
+                shot_tool_seen = Some(now_ms());
+            }
+            let shot_hint = pastes_core::shot::tool_recently_running(false, shot_tool_seen, now_ms());
             let cc = platform::change_count();
             if cc == last {
                 match retry_until {
                     Some(t) if std::time::Instant::now() < t => {
-                        if capture_once(&app, cc) != Captured::Empty {
+                        if capture_once(&app, cc, shot_hint) != Captured::Empty {
                             retry_until = None;
                         }
                     }
@@ -242,7 +248,7 @@ fn start_watcher(app: AppHandle) {
                 continue;
             }
             last = cc;
-            retry_until = match capture_once(&app, cc) {
+            retry_until = match capture_once(&app, cc, shot_hint) {
                 Captured::Empty => Some(std::time::Instant::now() + EMPTY_RETRY),
                 _ => None,
             };
@@ -261,7 +267,8 @@ enum Captured {
     Empty,
 }
 
-fn capture_once(app: &AppHandle, cc: i64) -> Captured {
+/// `shot_hint`：截圖程式最近幾秒內在執行（見 pastes_core::shot::HINT_WINDOW_MS）。
+fn capture_once(app: &AppHandle, cc: i64, shot_hint: bool) -> Captured {
     let state = app.state::<AppState>();
     if state.rt().self_change == cc {
         return Captured::Done;
@@ -281,7 +288,7 @@ fn capture_once(app: &AppHandle, cc: i64) -> Captured {
     cap.at_ms = now_ms();
     // 截圖線索：只有圖片時才需要（看系統截圖程式是不是正在執行）
     if pastes_core::shot::image_only(&cap) {
-        cap.screenshot_hint = platform::screenshot_tool_running();
+        cap.screenshot_hint = shot_hint || platform::screenshot_tool_running();
     }
     let (settings, decision) = {
         let store = state.store();

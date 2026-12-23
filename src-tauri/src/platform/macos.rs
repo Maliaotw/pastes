@@ -369,8 +369,15 @@ pub fn request_accessibility() {
 
 /// 系統截圖程式（⌃⇧⌘4、⇧⌘5 的介面）是不是正在執行。截圖放進剪貼簿時它通常還開著，
 /// 用來分辨「截圖」和「從網頁複製的圖片」。要在 Mac 上確認這個線索可靠，不可靠時可以手動改標記。
+///
+/// 驗證時可用 `PASTES_SCREENSHOT_BUNDLES=<bundle id,…>` 多加幾個當成截圖程式（verify-local.sh 用一個
+/// 短暫執行的測試 App 模擬「截圖程式寫完剪貼簿就結束」）。
 pub fn screenshot_tool_running() -> bool {
-    pastes_core::shot::SCREENSHOT_BUNDLES.iter().any(|b| {
+    static EXTRA: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let extra = EXTRA.get_or_init(|| {
+        std::env::var("PASTES_SCREENSHOT_BUNDLES").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+    });
+    pastes_core::shot::SCREENSHOT_BUNDLES.iter().copied().chain(extra.iter().map(String::as_str)).any(|b| {
         let apps = unsafe { NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns(b)) };
         apps.count() > 0
     })

@@ -6,6 +6,7 @@
 //   wintool fullscreen-on         目前畫面上有沒有測試用的全螢幕 App（yes/no）
 //   wintool policy <pid>          activationPolicy：regular / accessory / prohibited
 //   wintool fullscreen-app <秒>   開一個視窗並切成全螢幕，幾秒後結束（要放在 .app 裡用 open 打開才能到前景）
+//   wintool linger <秒>           什麼都不做、幾秒後結束的選單列 App（放在另一個 bundle id 的 .app 裡，模擬截圖程式）
 
 import AppKit
 
@@ -48,8 +49,18 @@ case "fullscreen-app":
             w.title = testTitle
             w.collectionBehavior = [.fullScreenPrimary]
             w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.w.toggleFullScreen(nil) }
+            // macOS 14 起是「合作式啟動」：使用者正在用別的 App 時，舊的 activate(ignoringOtherApps:) 會被忽略。
+            // 用新的 activate()，等真的到前景再切全螢幕；不在前景時切全螢幕不會生效。
+            if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+            func goFullscreen(_ tries: Int) {
+                if NSApp.isActive || tries == 0 {
+                    w.toggleFullScreen(nil)
+                } else {
+                    if #available(macOS 14.0, *) { NSApp.activate() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { goFullscreen(tries - 1) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { goFullscreen(15) }
             DispatchQueue.main.asyncAfter(deadline: .now() + secs) { NSApp.terminate(nil) }
         }
     }
@@ -58,7 +69,13 @@ case "fullscreen-app":
     app.delegate = d
     app.setActivationPolicy(.regular)
     app.run()
+case "linger":
+    let secs = Double(args.dropFirst().first ?? "1") ?? 1
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    DispatchQueue.main.asyncAfter(deadline: .now() + secs) { exit(0) }
+    app.run()
 default:
-    FileHandle.standardError.write("用法：wintool onscreen <pid> | fullscreen-on | policy <pid> | fullscreen-app <秒>\n".data(using: .utf8)!)
+    FileHandle.standardError.write("用法：wintool onscreen <pid> | fullscreen-on | policy <pid> | fullscreen-app <秒> | linger <秒>\n".data(using: .utf8)!)
     exit(1)
 }

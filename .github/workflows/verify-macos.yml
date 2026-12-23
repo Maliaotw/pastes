@@ -1,0 +1,123 @@
+# 在 GitHub 的 macOS 機器上做第一期驗收：建置 .app 與 .dmg、跑全部測試，
+# 再實際打開 App，用真的剪貼簿、真的鍵盤事件操作，查資料庫並截圖。
+# 結果在每次執行的 Summary，截圖與日誌在 artifact「verify-<機器>」。
+# 腳本：scripts/verify/verify-macos.sh（只給拋棄式 CI 機器用，會改系統權限資料庫）。
+name: verify-macos
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      intel:
+        description: 也在 Intel Mac（macos-15-intel）上跑
+        type: boolean
+        default: false
+concurrency:
+  group: verify-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple Silicon 機器（macos-15、macos-26）容量吃緊時可能排不到，所以 Intel（macos-15-intel）也一起跑
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: 機器資訊
+        run: sw_vers; uname -m; sysctl -n machdep.cpu.brand_string; sysctl -n hw.memsize
+      - name: 先編譯驗證小工具（有錯早點知道）
+        run: swiftc -O scripts/verify/axhelper.swift -o /tmp/axhelper && /tmp/axhelper trusted
+      - run: npm ci
+      - name: 前端型別檢查與單元測試
+        run: npm run check && npm test
+      - name: Rust 測試
+        run: cargo test --workspace
+      - name: 建置 App（npm run tauri build）
+        # 打包 .dmg 時 Tauri 會動到 bundle/macos，所以先把 .app 複製一份給驗收用
+        run: |
+          npm run tauri build -- --bundles app
+          mkdir -p verify-app && ditto target/release/bundle/macos/pastes.app verify-app/pastes.app
+      - name: 打包 .dmg（GitHub 的 Mac 機器上 hdiutil 偶爾回報 Resource busy，重試三次）
+        continue-on-error: true
+        run: |
+          for i in 1 2 3; do
+            npm run tauri build -- --bundles dmg && { echo "dmg=ok" >> verify-out-dmg.txt; exit 0; }
+            sleep 15
+          done
+          echo "dmg=fail" >> verify-out-dmg.txt; exit 1
+      - name: 建置 pastes-cli
+        run: cargo build --release -p pastes-core --bin pastes-cli
+      - name: Python 測試
+        run: python3 -m unittest scripts/test_pastes_daily.py -v
+        env: { PASTES_CLI: target/release/pastes-cli }
+      - name: 效能：10 萬筆搜尋
+        run: mkdir -p verify-out && target/release/pastes-cli bench 100000 | tee verify-out/bench.txt
+      - name: 安裝 Ollama 與小模型（只在這台 CI 機器上）
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          # 用官方發佈的檔案，不用 brew（Intel 機器上 brew 會從原始碼編譯，半小時還裝不完）
+          if curl -fsSL -o /tmp/ollama.tgz https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz; then
+            mkdir -p /tmp/ollama && tar -xzf /tmp/ollama.tgz -C /tmp/ollama
+            OLLAMA_BIN=$(find /tmp/ollama -type f -name ollama -perm -u+x | head -1)
+            sudo ln -sf "$OLLAMA_BIN" /usr/local/bin/ollama
+          else
+            brew install ollama
+          fi
+          ollama --version || true
+          (ollama serve > verify-out/ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
+          ollama pull qwen2.5:0.5b
+          # CI 虛擬機沒有真的 GPU：另做一個強制用 CPU 的版本，兩個都量一次生成時間，挑快的給驗收用
+          printf 'FROM qwen2.5:0.5b\nPARAMETER num_gpu 0\n' > /tmp/Modelfile && ollama create pastes-ci-cpu -f /tmp/Modelfile
+          best=qwen2.5:0.5b; bestt=99999
+          for m in qwen2.5:0.5b pastes-ci-cpu; do
+            t0=$(date +%s)
+            curl -s -m 240 http://127.0.0.1:11434/api/generate -d "{\"model\":\"$m\",\"prompt\":\"用一句話介紹剪貼簿\",\"stream\":false,\"options\":{\"num_predict\":40,\"num_ctx\":16384}}" | head -c 300; echo
+            t=$(( $(date +%s) - t0 )); echo "模型 $m 生成 40 字：${t} 秒" | tee -a verify-out/ollama-bench.txt
+            [ "$t" -lt "$bestt" ] && best=$m && bestt=$t
+          done
+          echo "PASTES_VERIFY_MODEL=$best" >> "$GITHUB_ENV"
+      - name: 實際操作驗收
+        timeout-minutes: 50
+        run: LC_ALL=en_US.UTF-8 bash scripts/verify/verify-macos.sh verify-app/pastes.app verify-out
+      - name: 結果寫進 Summary
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.os }}：$(sw_vers -productVersion) $(uname -m)"
+            echo
+            echo "| # | 結果 | 說明 |"
+            echo "| --- | --- | --- |"
+            [ -f verify-out/results.tsv ] && awk -F'\t' '{gsub(/\|/,"／",$3); printf "| %s | %s | %s |\n", $1, $2, $3}' verify-out/results.tsv | sort -n -t'|' -k2
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-${{ matrix.os }}
+          path: verify-out/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.os == 'macos-15'
+        with:
+          name: pastes-dmg-${{ matrix.os }}
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: warn
+      - name: 截圖（縮小後以 base64 印在日誌，方便不能下載 artifact 的地方讀）
+        if: always()
+        run: |
+          [ -d verify-out/shots ] || exit 0
+          mkdir -p /tmp/small
+          for f in verify-out/shots/*.png; do
+            n=$(basename "$f" .png)
+            sips -Z 1100 -s format jpeg -s formatOptions 55 "$f" --out "/tmp/small/$n.jpg" >/dev/null 2>&1 || continue
+            echo "=====SHOT $n====="; base64 -i "/tmp/small/$n.jpg" | tr -d '\n'; echo; echo "=====END====="
+          done

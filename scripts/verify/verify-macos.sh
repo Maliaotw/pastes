@@ -20,7 +20,7 @@ OUT=$(cd "$OUT" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 CLI=${PASTES_CLI:-$ROOT/target/release/pastes-cli}
-H=$OUT/work/axhelper
+HBIN=$OUT/work/axhelper
 DB=$HOME/.pastes/pastes.sqlite
 BID=tw.maliao.pastes
 TE=com.apple.TextEdit
@@ -37,6 +37,11 @@ fi
 
 # ---------- 小工具 ----------
 
+# 有時間上限地執行（macOS 沒有 timeout 指令）：權限提示之類的東西會讓指令卡住，卡住就當失敗
+tmo() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
+H() { tmo 25 "$HBIN" "$@"; }
+H=H
+
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 result() { # 編號 結果 說明
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$RES"
@@ -45,7 +50,7 @@ result() { # 編號 結果 說明
 pass() { result "$1" pass "$2"; }
 fail() { result "$1" fail "$2"; }
 manual() { result "$1" manual "$2"; }
-shot() { screencapture -x "$OUT/shots/$1.png" 2>>"$LOG" || log "截圖 $1 失敗"; }
+shot() { tmo 15 screencapture -x "$OUT/shots/$1.png" 2>>"$LOG" || log "截圖 $1 失敗"; }
 sql() { sqlite3 -batch -noheader "$DB" "$1" 2>>"$LOG"; }
 q() { printf "%s" "$1" | sed "s/'/''/g"; }
 now_ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
@@ -101,9 +106,12 @@ tcc_grant() { # service client client_type
 
 log "macOS $(sw_vers -productVersion) $(uname -m)；$(csrutil status 2>&1)"
 system_profiler SPDisplaysDataType 2>/dev/null | grep -i resolution | head -2 | tee -a "$LOG"
-swiftc -O "$HERE/axhelper.swift" -o "$H" 2>>"$LOG" || { log "axhelper 編譯失敗"; cat "$LOG"; exit 1; }
+swiftc -O "$HERE/axhelper.swift" -o "$HBIN" 2>>"$LOG" || { log "axhelper 編譯失敗"; cat "$LOG"; exit 1; }
+sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access" >"$OUT/tcc-before.txt" 2>&1
+log "系統 TCC 裡已有的授權：$(cut -d'|' -f1 "$OUT/tcc-before.txt" | sort | uniq -c | tr '\n' ' ')"
+grep -E 'ScreenCapture|Accessibility|PostEvent' "$OUT/tcc-before.txt" | tee -a "$LOG"
 log "axhelper 輔助使用權限（授權前）：$("$H" trusted)"
-for svc in kTCCServiceAccessibility kTCCServicePostEvent; do tcc_grant "$svc" "$H" 1; done
+for svc in kTCCServiceAccessibility kTCCServicePostEvent; do tcc_grant "$svc" "$HBIN" 1; done
 sudo killall tccd 2>/dev/null; killall tccd 2>/dev/null; sleep 1
 log "axhelper 輔助使用權限（授權後）：$("$H" trusted)"
 
@@ -178,7 +186,7 @@ if id=$(wait_clip 'kubectl get pods'); then
   k=$(col "$id" kind); s=$(col "$id" source_app)
   if [ "$k" = code ] && echo "$s" | grep -qi terminal; then pass 3 "類型 code，來源「${s}」（前景 ${front}）"; else fail 3 "類型 ${k}，來源「${s}」（前景 ${front}）"; fi
 else fail 3 "沒有記錄到"; fi
-osascript -e 'tell application "Terminal" to quit' >/dev/null 2>&1
+pkill -x Terminal
 
 # 有格式的文字：先用 Safari，複製不到再用 TextEdit
 rich_src=""
@@ -193,7 +201,7 @@ if [ -z "$rid" ]; then
   [ -n "$rid" ] && rich_src=TextEdit
   key cmd+w; sleep 0.5
 fi
-osascript -e 'tell application "Safari" to quit' >/dev/null 2>&1
+pkill -x Safari
 if [ -n "$rid" ]; then
   k=$(col "$rid" kind); fm=$(sql "select group_concat(format) from blobs where clip_id=$rid")
   log "有格式文字：來源 ${rich_src}，類型 ${k}，附加格式 $fm"
@@ -206,7 +214,7 @@ lk=$(col "${lid:-0}" kind); ck=$(col "${cid:-0}" kind)
 if [ "$lk" = link ] && [ "$ck" = color ]; then pass 5 "網址類型 link；#2563EB 類型 color"; else fail 5 "網址類型「${lk}」，顏色類型「${ck}」"; fi
 
 before=$(sql "select count(*) from clips where kind='image'")
-screencapture -c -x
+tmo 15 screencapture -c -x
 for _ in $(seq 1 30); do [ "$(sql "select count(*) from clips where kind='image'")" -gt "$before" ] && break; sleep 0.2; done
 iid=$(sql "select id from clips where kind='image' order by last_seen desc limit 1")
 if [ -n "$iid" ]; then
@@ -302,7 +310,7 @@ if open -b com.apple.keychainaccess 2>>"$LOG"; then
     printf 'keychain-front-secret' | pbcopy
     if no_clip keychain-front-secret; then kc_note="鑰匙圈存取在前景時複製也沒記錄"; else kc_note="鑰匙圈存取在前景時複製「被記錄了」"; c1=""; fi
   fi
-  osascript -e 'tell application "Keychain Access" to quit' >/dev/null 2>&1
+  pkill -x 'Keychain Access'
 fi
 if [ "$c1" = ok ]; then pass 18 "標成 org.nspasteboard.ConcealedType 的內容（1Password、Bitwarden 的做法）沒記錄；$kc_note"; else fail 18 "機密內容被記錄了；$kc_note"; fi
 

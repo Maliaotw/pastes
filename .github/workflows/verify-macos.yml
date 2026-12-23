@@ -2,9 +2,9 @@
 # 再實際打開 App，用真的剪貼簿、真的鍵盤事件操作，查資料庫並截圖。
 # 結果在每次執行的 Summary，截圖與日誌在 artifact「verify-<機器>」。
 # 腳本：scripts/verify/verify-macos.sh（只給拋棄式 CI 機器用，會改系統權限資料庫）。
+# 2026-12-23 起進入穩定期，改在實機驗收；這裡先停掉自動執行，要跑時在 Actions 頁面手動按 Run workflow。
 name: verify-macos
 on:
-  push:
   workflow_dispatch:
     inputs:
       intel:

@@ -27,7 +27,6 @@ jobs:
       - run: target/release/pastes-cli bench 100000
 
   macos:
-    # GitHub 已不提供 macos-14，第一期的 macOS 建置因此從沒跑過
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

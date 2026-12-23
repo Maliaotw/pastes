@@ -314,3 +314,18 @@ pub fn float_over_fullscreen(ns_window: *mut c_void, level: isize) {
 /// 一般置頂（釘圖）與快速面板的視窗層級。
 pub const LEVEL_PIN: isize = 3; // NSFloatingWindowLevel
 pub const LEVEL_PANEL: isize = 8; // NSModalPanelWindowLevel，蓋過釘圖
+
+#[cfg(test)]
+mod tests {
+    /// 在真的 Mac（CI 的 macos-15）上跑 Vision：辨識一張終端機截圖，再走和 App 一樣的遮蔽。
+    #[test]
+    fn vision_reads_fixture_and_redaction_masks_wrapped_token() {
+        let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/verify/fixtures/wrapped_token.png");
+        let text = super::ocr(&png).expect("Vision 應該能辨識");
+        println!("Vision 辨識結果：{text:?}");
+        assert!(text.contains("gh auth token"), "{text}");
+        assert!(text.contains("echo done"), "{text}");
+        let masked = pastes_core::redact::redact_wrapped(&text).text;
+        assert!(!masked.contains("ghp_") && !masked.contains("Lp9Tv3"), "{masked}");
+    }
+}

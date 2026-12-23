@@ -348,6 +348,21 @@ pub fn post_paste() -> Result<()> {
     Ok(())
 }
 
+/// 啟動就失敗時（例如資料庫打不開）用系統對話框說明原因。選單列 App 沒有視窗，不說的話使用者
+/// 只會看到「點了沒反應」。在主執行緒、Tauri 啟動之前呼叫。
+pub fn fatal_dialog(title: &str, message: &str) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSApplication};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&ns(title));
+    alert.setInformativeText(&ns(message));
+    alert.runModal();
+}
+
 pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }

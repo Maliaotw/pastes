@@ -294,6 +294,12 @@ impl Store {
             }
             migrate(&conn)?;
             conn.execute_batch(SCHEMA)?;
+            // 指向不存在紀錄的事件與圖片列：App 自己刪除時外鍵會連帶刪掉，只有直接改資料庫才會留下。
+            // 它們沒有意義，清掉再做外鍵檢查；不清的話一列就讓整個資料庫打不開。
+            conn.execute_batch(
+                "DELETE FROM copy_events WHERE clip_id NOT IN (SELECT id FROM clips);
+                 DELETE FROM blobs WHERE clip_id NOT IN (SELECT id FROM clips);",
+            )?;
             let broken: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
             if broken > 0 {
                 bail!("資料庫升級後有 {broken} 筆關聯對不上，已取消升級");

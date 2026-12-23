@@ -76,6 +76,10 @@ pub fn post_paste() -> Result<()> {
     Err(anyhow!("這個平台還不支援自動貼上"))
 }
 
+pub fn fatal_dialog(title: &str, message: &str) {
+    eprintln!("[pastes] {title}：{message}");
+}
+
 pub fn accessibility_trusted() -> bool {
     false
 }

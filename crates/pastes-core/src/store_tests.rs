@@ -482,3 +482,27 @@ fn settings_roundtrip_phase2_fields() {
     assert!(s.settings().unwrap().onboarded);
     let _ = Settings::default();
 }
+
+/// 穩定期：資料庫裡有指向不存在紀錄的事件或圖片列（只有直接改資料庫才會出現，App 自己刪除會連帶刪掉）。
+/// 原本每次打開都做外鍵檢查，有一列就整個打不開、App 無聲結束；這種列沒有意義，打開時清掉，真的資料不動。
+#[test]
+fn orphan_rows_are_cleaned_instead_of_blocking_open() {
+    let d = tempfile::tempdir().unwrap();
+    let keep_id = {
+        let mut s = Store::open(d.path()).unwrap();
+        let a = s.record(&text("留著的紀錄", "Terminal", now_ms()), 1 << 20).unwrap();
+        s.conn().execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        s.conn().execute("INSERT INTO copy_events(clip_id, at, source_app) VALUES(9999, 1, 'x')", []).unwrap();
+        s.conn().execute("INSERT INTO blobs(clip_id, format, path) VALUES(9999, 'public.png', '/nonexistent.png')", []).unwrap();
+        a.id
+    };
+    let s = Store::open(d.path()).expect("有孤兒列也要打得開");
+    let orphans: i64 = s
+        .conn()
+        .query_row("SELECT (SELECT COUNT(*) FROM copy_events WHERE clip_id = 9999) + (SELECT COUNT(*) FROM blobs WHERE clip_id = 9999)", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(orphans, 0);
+    assert!(s.get(keep_id).unwrap().is_some(), "真的紀錄還在");
+    let events: i64 = s.conn().query_row("SELECT COUNT(*) FROM copy_events WHERE clip_id = ?1", [keep_id], |r| r.get(0)).unwrap();
+    assert_eq!(events, 1, "真的紀錄的複製事件還在");
+}

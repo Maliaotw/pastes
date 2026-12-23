@@ -22,7 +22,19 @@ pub const MAIN: &str = "main";
 
 pub fn run() {
     let root = default_root();
-    let store = Store::open(&root).unwrap_or_else(|e| panic!("無法打開資料庫 {}：{e:#}", root.display()));
+    let store = match Store::open(&root) {
+        Ok(s) => s,
+        Err(e) => {
+            // 原本直接 panic：選單列 App 沒有視窗，使用者只看到「點了沒反應」
+            let msg = format!(
+                "資料夾：{}\n\n原因：{e:#}\n\npastes 沒有改動這個資料庫。可以先把 pastes.sqlite 備份起來，再回報這段訊息。",
+                root.display()
+            );
+            eprintln!("[pastes] 無法打開資料庫：{msg}");
+            platform::fatal_dialog("pastes 打不開資料庫", &msg);
+            std::process::exit(1);
+        }
+    };
     let state = AppState { store: Mutex::new(store), rt: Mutex::new(Runtime::default()) };
 
     tauri::Builder::default()

@@ -238,6 +238,23 @@ printf 'legacy one 舊版第一筆' >"$LEG/20261201/093000"; printf 'legacy two 
 exp=$("$CLI" --home "$HOME_DIR" export --json 2>>"$LOG")
 if echo "$exp" | grep -q 'legacy one' && ! echo "$exp" | grep -q 'abc12345'; then pass P2-export "匯出 JSON 有紀錄，敏感字串已遮蔽"; else fail P2-export "匯出內容不對（有沒有 legacy one、abc12345 是否遮蔽）"; fi
 
+# 第二期升級：第一期 pastes-cli 建的資料庫（版本 1），新版打開後升到版本 2，資料與釘選都在，App 照常記錄。
+# 要給第一期的 pastes-cli：git worktree add /tmp/pastes-v1 22b49ea && cargo build --release -p pastes-core --bin pastes-cli
+if [ -n "${PASTES_V1_CLI:-}" ] && [ -x "$PASTES_V1_CLI" ]; then
+  UH=$OUT/work/upgrade; mkdir -p "$UH"
+  for t in 'kubectl get pods' '月底報表要寄給 PM' 'password=abc12345'; do "$PASTES_V1_CLI" --home "$UH" add "$t" >/dev/null; done
+  sqlite3 "$UH/pastes.sqlite" "update clips set pinned=1, pin_sort=1 where text='kubectl get pods'"
+  v_before=$(sqlite3 "$UH/pastes.sqlite" "pragma user_version")
+  "$CLI" --home "$UH" stats >/dev/null 2>>"$LOG"
+  v_after=$(sqlite3 "$UH/pastes.sqlite" "pragma user_version"); kept=$(sqlite3 "$UH/pastes.sqlite" "select count(*)||'/'||sum(pinned) from clips")
+  found=$("$CLI" --home "$UH" search 報表 2>&1 | tail -1)
+  if [ "$v_before" = 1 ] && [ "$v_after" = 2 ] && [ "$kept" = "3/1" ] && case "$found" in 1\ 筆*) true;; *) false;; esac; then
+    pass P2-upgrade "第一期的資料庫（版本 1）打開後升到版本 2：3 筆與 1 個釘選都在，搜尋正常"
+  else fail P2-upgrade "版本 ${v_before} → ${v_after}，紀錄/釘選 ${kept}，搜尋「報表」${found}"; fi
+else
+  skip P2-upgrade "沒有給第一期的 pastes-cli（PASTES_V1_CLI），升級沒驗"
+fi
+
 BH=$OUT/work/bench; mkdir -p "$BH"
 "$CLI" --home "$BH" bench 100000 >"$OUT/bench.txt" 2>&1
 worst=$(grep '^搜尋' "$OUT/bench.txt" | awk '{print $(NF-1)}' | sort -n | tail -1)

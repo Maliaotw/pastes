@@ -1,0 +1,21 @@
+# 補 ci.yml 沒涵蓋的部分：Python 腳本（scripts/）的 lint。
+# 只抓會讓腳本跑不起來的錯：語法錯誤、未定義的名稱、明顯寫錯的比較。
+name: lint
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install ruff==0.17.8
+      - run: ruff check --isolated --select E9,F63,F7,F82 scripts

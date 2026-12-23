@@ -1,6 +1,6 @@
 //! 選單列圖示與選單。狀態一變（暫停、新紀錄）就重建選單。
 
-use crate::commands::{apply_pause, build_status, do_paste, show_main};
+use crate::commands::{apply_pause, do_paste, show_main};
 use crate::state::{AppState, PAUSE_FOREVER};
 use pastes_core::store::now_ms;
 use pastes_core::SearchOpts;
@@ -22,19 +22,27 @@ fn hotkey_label(hk: &str) -> String {
 
 fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, bool, String)> {
     let state = app.state::<AppState>();
-    let status = build_status(&state).ok();
-    let paused = status.as_ref().map(|s| !s.recording).unwrap_or(false);
-    let status_text = match &status {
-        Some(s) if s.paused_forever => "已暫停記錄（直到手動恢復）".to_string(),
-        Some(s) if !s.recording => {
-            let mins = ((s.paused_until.unwrap_or(0) - now_ms()) as f64 / 60_000.0).ceil().max(1.0) as i64;
-            if mins >= 60 { format!("已暫停記錄，剩 {} 小時 {} 分", mins / 60, mins % 60) } else { format!("已暫停記錄，剩 {mins} 分鐘") }
-        }
-        Some(s) if s.ignore_next => format!("記錄中 · 下一次複製會略過 · 今天 {} 筆", s.today),
-        Some(s) => format!("記錄中 · 今天 {} 筆", s.today),
-        None => "記錄中".to_string(),
+    // 這裡每次複製都會跑，只查便宜的東西（不掃 blobs 資料夾）
+    let (today, hotkey) = {
+        let store = state.store();
+        let today = store.day_count(chrono::Local::now().date_naive()).unwrap_or(0);
+        let hk = store.settings().map(|s| s.hotkey).unwrap_or_default();
+        (today, hotkey_label(&hk))
     };
-    let hotkey = status.as_ref().map(|s| hotkey_label(&s.hotkey)).unwrap_or_default();
+    let (paused, until, ignore_next) = {
+        let mut rt = state.rt();
+        (rt.is_paused(), rt.paused_until, rt.ignore_next)
+    };
+    let status_text = if paused && until == Some(PAUSE_FOREVER) {
+        "已暫停記錄（直到手動恢復）".to_string()
+    } else if paused {
+        let mins = ((until.unwrap_or(0) - now_ms()) as f64 / 60_000.0).ceil().max(1.0) as i64;
+        if mins >= 60 { format!("已暫停記錄，剩 {} 小時 {} 分", mins / 60, mins % 60) } else { format!("已暫停記錄，剩 {mins} 分鐘") }
+    } else if ignore_next {
+        format!("記錄中 · 下一次複製會略過 · 今天 {today} 筆")
+    } else {
+        format!("記錄中 · 今天 {today} 筆")
+    };
 
     let header = MenuItem::with_id(app, "noop", &status_text, false, None::<&str>)?;
     let recent = state.store().search(&SearchOpts { limit: 5, ..Default::default() }).unwrap_or_default();
@@ -151,5 +159,4 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
     }
-    let _ = PAUSE_FOREVER;
 }

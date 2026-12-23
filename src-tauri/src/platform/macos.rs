@@ -85,7 +85,8 @@ pub fn read_capture() -> Capture {
         } else if let Some(tiff) = data_for(&pb, T_TIFF) {
             cap.image = Some(ImageData { bytes: tiff, format: "tiff".into() });
         }
-        if cap.image.is_none() {
+        // 文字和圖片同時存在時（例如從試算表複製儲存格）由核心決定存哪一種，所以格式都讀
+        if cap.text.is_some() {
             cap.html = data_for(&pb, T_HTML);
             cap.rtf = data_for(&pb, T_RTF);
         }

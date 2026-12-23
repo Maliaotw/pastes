@@ -242,7 +242,7 @@ impl Store {
         let (kind, hash, bytes) = if !cap.files.is_empty() {
             let joined = cap.files.join("\n");
             (Kind::File, sha256_hex(&[b"file", joined.as_bytes()]), joined.len())
-        } else if let Some(img) = &cap.image {
+        } else if let (Some(img), true) = (&cap.image, cap.prefers_image()) {
             (Kind::Image, sha256_hex(&[b"image", &img.bytes]), img.bytes.len())
         } else if let Some(t) = text {
             (classify_text(t), sha256_hex(&[b"text", t.as_bytes()]), t.len())

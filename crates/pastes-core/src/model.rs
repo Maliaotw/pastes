@@ -76,6 +76,19 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// 同時有文字與圖片時，要當成圖片還是文字。
+    ///
+    /// 試算表、簡報、文件複製時常會附一張預覽圖，使用者要的是文字；
+    /// 瀏覽器「複製圖片」常附上圖片網址，使用者要的是圖片。
+    /// 規則：有檔案就是檔案；沒有文字就是圖片；文字只有一行且像網址或路徑（沒有空白）時是圖片；其他是文字。
+    pub fn prefers_image(&self) -> bool {
+        if self.image.is_none() || !self.files.is_empty() {
+            return false;
+        }
+        let Some(t) = self.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return true };
+        !t.contains('\n') && !t.contains(char::is_whitespace) && (t.contains("://") || t.starts_with('/'))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.as_deref().map(str::trim).unwrap_or("").is_empty() && self.image.is_none() && self.files.is_empty()
     }

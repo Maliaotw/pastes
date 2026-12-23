@@ -248,3 +248,22 @@ fn hourly_counts() {
     assert_eq!(h[14], 1);
     assert_eq!(s.day_count(day).unwrap(), 2);
 }
+
+#[test]
+fn text_with_preview_image_is_text_but_copied_image_with_url_is_image() {
+    let (_d, mut s) = store();
+    // 試算表：文字 + 預覽圖 → 文字，並保留 HTML
+    let mut sheet = text("訂單\t狀態\n1842\t已出貨", "Numbers", now_ms());
+    sheet.image = Some(ImageData { bytes: png(40, 20), format: "png".into() });
+    sheet.html = Some(b"<table><tr><td>1842</td></tr></table>".to_vec());
+    let r = s.record(&sheet, MB).unwrap();
+    assert_eq!(r.kind, Kind::Text);
+    assert!(s.get(r.id).unwrap().unwrap().has_rich);
+    // 瀏覽器複製圖片：圖片 + 網址 → 圖片
+    let mut web = text("https://example.com/cat.png", "Safari", now_ms());
+    web.image = Some(ImageData { bytes: png(30, 30), format: "png".into() });
+    assert_eq!(s.record(&web, MB).unwrap().kind, Kind::Image);
+    // 截圖：只有圖片
+    let shot = Capture { image: Some(ImageData { bytes: png(50, 30), format: "png".into() }), at_ms: now_ms(), ..Default::default() };
+    assert_eq!(s.record(&shot, MB).unwrap().kind, Kind::Image);
+}

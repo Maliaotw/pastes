@@ -237,7 +237,9 @@ fn start_housekeeping(app: AppHandle) {
                     _ => {}
                 }
             }
-            tray::refresh(&app);
+            if app.state::<AppState>().rt().paused_until.is_some() {
+                tray::refresh(&app);
+            }
             ticks += 1;
             std::thread::sleep(Duration::from_secs(30));
         }

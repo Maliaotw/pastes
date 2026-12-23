@@ -310,7 +310,7 @@ func ocrFind(_ needle: String) -> OCRHit? {
 }
 
 /// 輔助使用的查詢：WebKit 的樹是第一次被問才開始建，所以前幾次可能是空的，重試幾次。
-func retry<T>(_ times: Int = 10, _ f: () -> T?) -> T? {
+func retry<T>(times: Int = 10, _ f: () -> T?) -> T? {
     for i in 0..<times {
         if let v = f() { return v }
         if i < times - 1 { usleep(400_000) }
@@ -406,12 +406,12 @@ case "ax-bold":
 case "ax-press":
     // 先用輔助使用 API 按；網頁按鈕抓不到時，用 OCR 找到畫面上的字再用滑鼠點
     let want = rest.dropFirst().joined(separator: " ")
-    if retry({ pressButton(rest[0], want) ? true : nil }) != nil { exit(0) }
+    if retry({ () -> Bool? in pressButton(rest[0], want) ? true : nil }) != nil { exit(0) }
     if let h = ocrFind(want) { click(Double(h.center.x), Double(h.center.y)); print("（用 OCR 點了「\(h.text)」）"); exit(0) }
     exit(4)
 case "ax-find":
     let want = rest.dropFirst().joined(separator: " ")
-    if let h = retry({ findText(rest[0], want) }) { print(h); exit(0) }
+    if let h = retry({ () -> String? in findText(rest[0], want) }) { print(h); exit(0) }
     if let h = ocrFind(want) { print("（OCR）\(h.text)"); exit(0) }
     exit(5)
 case "ocr":

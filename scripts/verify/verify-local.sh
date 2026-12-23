@@ -82,9 +82,9 @@ no_clip() {
   [ "$(sql "select count(*) from clips where text like '%$t%' or masked like '%$t%'")" = "0" ]
 }
 # 送一個驗證指令，等 App 回報結果
-NCMD=0
+# 指令編號＝指令檔第幾行（不用變數計數：在 $(...) 裡呼叫時變數改不到外面）
 vcmd() {
-  NCMD=$((NCMD + 1))
+  local NCMD; NCMD=$(( $(wc -l <"$CMDS") + 1 ))
   printf '%s\n' "$*" >>"$CMDS"
   for _ in $(seq 1 80); do
     local line; line=$(grep -m1 "^\[verify\] $NCMD " "$ERR" 2>/dev/null)
@@ -92,6 +92,18 @@ vcmd() {
     sleep 0.1
   done
   echo "逾時"; return 1
+}
+
+# 在 App 的網頁裡執行一段 JavaScript（async 函式的內容，只能一行），印出回傳值；出錯印「err …」
+vjs() {
+  local r; r=$(vcmd "js $1 $2"); local id=${r##*sent }
+  case "$r" in "sent "*) ;; *) echo "err $r"; return 1;; esac
+  for _ in $(seq 1 $(( ${3:-10} * 10 ))); do
+    local line; line=$(grep -m1 "^\[verify\] js-result $id " "$ERR" 2>/dev/null)
+    [ -n "$line" ] && { line=${line#*js-result $id }; echo "${line#ok }"; case "$line" in ok*) return 0;; *) return 1;; esac; }
+    sleep 0.1
+  done
+  echo "err 逾時"; return 1
 }
 
 # ---------- 開 App ----------
@@ -254,6 +266,47 @@ if [ -n "${PASTES_V1_CLI:-}" ] && [ -x "$PASTES_V1_CLI" ]; then
 else
   skip P2-upgrade "沒有給第一期的 pastes-cli（PASTES_V1_CLI），升級沒驗"
 fi
+
+# ---------- 介面（在網頁裡操作，和點按鈕、按鍵走同一套前端程式；真的滑鼠拖曳與 ⌘V 要人做） ----------
+W='const w=ms=>new Promise(r=>setTimeout(r,ms)); const btn=t=>[...document.querySelectorAll("button")].find(b=>b.innerText.trim()===t);'
+# P1-9 面板 ↓ ↵：貼上面板第二列那一筆（沒有輔助使用權限，所以只驗到寫進剪貼簿、收起面板）
+P text 'panel-enter 第一筆'; wait_clip 'panel-enter 第一筆' >/dev/null; P text 'panel-enter 最新'; wait_clip 'panel-enter 最新' >/dev/null
+vcmd panel >/dev/null; sleep 0.8
+row2=$(vjs panel 'const k=key=>(document.activeElement||document.body).dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true})); const rows=[...document.querySelectorAll(".row")]; const t=rows[1]?.innerText||""; k("ArrowDown"); await new Promise(r=>setTimeout(r,80)); k("Enter"); return t.replace(/\n/g," ")')
+sleep 1.5
+pid_=$(grep -o '貼上 #[0-9]* 寫入剪貼簿' "$ERR" | tail -1 | grep -o '[0-9]*')
+ptext=$(sql "select coalesce(masked,text) from clips where id=${pid_:-0}")
+msg=$(vjs panel 'return document.body.innerText.match(/已貼上|已複製[^\n]*/)?.[0] || ""')
+vcmd hide >/dev/null
+if [ -n "$pid_" ] && [ -n "$ptext" ] && case "$row2" in *"${ptext:0:12}"*) true;; *) false;; esac; then
+  pass P1-9 "面板按 ↓ ↵：貼上第二列那一筆（#${pid_}「${ptext:0:20}」），後端 $(grep "貼上 #$pid_ " "$ERR" | sed -n 's/.*寫入剪貼簿：\([0-9]*\) ms.*/\1/p' | tail -1) ms 寫好剪貼簿，面板顯示「${msg}」。送出 ⌘V 要輔助使用權限，見手動清單"
+else fail P1-9 "第二列「${row2}」，貼上 #${pid_:-沒有}「${ptext}」"; fi
+
+# P1-settings 設定頁：改模型與日報資料夾、按「儲存設定」，資料庫裡的設定跟著變
+DAILY=$OUT/daily; mkdir -p "$DAILY"; MODEL=${PASTES_VERIFY_MODEL:-qwen2.5:7b}
+vcmd 'menu settings' >/dev/null; sleep 1
+r=$(vjs main "$W"' const f=t=>[...document.querySelectorAll("label")].find(l=>l.innerText.trim().startsWith(t)).querySelector("input"); const set=(el,v)=>{el.value=v; el.dispatchEvent(new Event("input",{bubbles:true}));}; set(f("本機模型"),"'"$MODEL"'"); set(f("日報資料夾"),"'"$DAILY"'"); await w(100); btn("儲存設定").click(); await w(800); return /已儲存/.test(document.body.innerText)')
+st=$(sql "select json_extract(value,'\$.summary_model')||'|'||json_extract(value,'\$.summary_out_dir') from settings where key='app'")
+[ "$r" = true ] && [ "$st" = "$MODEL|$DAILY" ] && pass P1-settings "設定頁改模型（${MODEL}）與日報資料夾、按「儲存設定」：畫面顯示已儲存，資料庫的設定跟著變" || fail P1-settings "畫面 ${r}，資料庫 ${st}"
+
+# P1-summary 日報頁按「現在產生」：要給本機有的模型（PASTES_VERIFY_MODEL），會呼叫 Ollama 一次
+if [ -n "${PASTES_VERIFY_MODEL:-}" ]; then
+  vcmd 'menu summary' >/dev/null; sleep 1
+  vjs main "$W"' btn("現在產生").click(); return 1' >/dev/null
+  today=$(date +%F); srow=""
+  for _ in $(seq 1 180); do srow=$(sql "select status||'|'||coalesce(path,'') from summaries where date='$today' and status in ('ok','error','empty')"); [ -n "$srow" ] && break; sleep 1; done
+  sleep 0.5; r=$(vjs main 'return (document.querySelector("main")?.innerText.match(/[0-9]+ 筆紀錄[^\n]*/)?.[0] || "").slice(0,90)')
+  if [ "${srow%%|*}" = ok ] && [ -f "$DAILY/$today.md" ] && ! grep -q abc12345 "$DAILY/$today.md"; then
+    pass P1-summary "日報頁按「現在產生」：${r}；日報檔在指定的資料夾，敏感字串沒有寫進去"
+  else fail P1-summary "畫面「${r}」，資料庫 ${srow}"; fi
+else skip P1-summary "沒有給本機模型（PASTES_VERIFY_MODEL），日報沒驗"; fi
+
+# P2-pins 釘選分組：新增分組、把一筆釘選拖進去（網頁的拖放事件；真的滑鼠拖曳見手動清單）
+for t in 'pin-drag 甲' 'pin-drag 乙'; do P text "$t"; i=$(wait_clip "$t"); sql "update clips set pinned=1, pin_sort=$i where id=$i"; done
+vcmd 'menu pins' >/dev/null; sleep 1
+r=$(vjs main "$W"' const inp=document.querySelector("#gname"); inp.value="驗證分組"; inp.dispatchEvent(new Event("input",{bubbles:true})); await w(150); btn("新增分組").click(); await w(800); const sec=[...document.querySelectorAll("section")].find(s=>s.innerText.includes("驗證分組")); if(!sec) return "沒有新分組"; const src=[...document.querySelectorAll("li[draggable=true]")].find(l=>l.innerText.includes("pin-drag 乙")); if(!src) return "找不到釘選"; const dt=new DataTransfer(); src.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer:dt})); await w(50); const to=sec.querySelector(".drop-hint")||sec; to.dispatchEvent(new DragEvent("dragover",{bubbles:true,cancelable:true,dataTransfer:dt})); to.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:dt})); src.dispatchEvent(new DragEvent("dragend",{bubbles:true,dataTransfer:dt})); await w(800); return [...document.querySelectorAll("section")].find(s=>s.innerText.includes("驗證分組")).innerText.includes("pin-drag 乙")')
+g=$(sql "select g.name from clips c join pin_groups g on g.id=c.pin_group where c.text='pin-drag 乙'")
+[ "$r" = true ] && [ "$g" = 驗證分組 ] && pass P2-pins "新增分組「驗證分組」，把釘選拖進去：畫面與資料庫都在新分組" || fail P2-pins "畫面 ${r}，資料庫分組 ${g:-沒有}"
 
 BH=$OUT/work/bench; mkdir -p "$BH"
 "$CLI" --home "$BH" bench 100000 >"$OUT/bench.txt" 2>&1

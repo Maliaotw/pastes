@@ -89,6 +89,7 @@ pub fn run() {
             commands::pin_close,
             commands::pin_close_all,
             commands::finish_onboarding,
+            verify::verify_report,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]

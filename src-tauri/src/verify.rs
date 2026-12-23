@@ -11,13 +11,34 @@
 //! - `pin <編號>`：等同在面板按 ⌘T（收起面板、焦點還給原本的 App、釘圖）
 //! - `menu <項目>`：等同點選單列選單，例如 `menu ignore`、`menu pause:30`、`menu resume`、`menu delete15`
 //! - `state`：印出選單列圖示與每個視窗的狀態（`[verify] state <視窗> visible=… onActiveSpace=…`）
+//! - `js <視窗> <程式碼>`：在那個視窗（`panel`、`main`）的網頁裡執行一段 async 函式的內容，
+//!   回傳值稍後印成 `[verify] js-result <編號> ok <值>`（出錯是 `err <訊息>`）。用來操作介面：
+//!   點按鈕、填欄位、送按鍵給網頁，走的是和使用者操作同一套前端程式
 //! - `quit`：結束 App
 
 use std::io::{BufRead, Seek};
 use tauri::{AppHandle, Manager};
 
+static JS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn enabled() -> bool {
+    std::env::var_os("PASTES_VERIFY_CMDS").is_some_and(|s| !s.is_empty())
+}
+
+/// `js` 指令的回傳值。沒開驗證通道時什麼都不做。
+#[tauri::command]
+pub fn verify_report(id: u64, ok: bool, text: String) {
+    if enabled() {
+        let text = text.replace('\n', "\\n");
+        eprintln!("[verify] js-result {id} {} {text}", if ok { "ok" } else { "err" });
+    }
+}
+
 pub fn start(app: AppHandle) {
-    let Some(path) = std::env::var_os("PASTES_VERIFY_CMDS").filter(|s| !s.is_empty()) else { return };
+    if !enabled() {
+        return;
+    }
+    let Some(path) = std::env::var_os("PASTES_VERIFY_CMDS") else { return };
     std::thread::spawn(move || {
         let mut done = 0usize;
         loop {
@@ -84,6 +105,19 @@ fn run(app: &AppHandle, cmd: &str) -> String {
                 }
             }
             "ok".into()
+        }
+        "js" => {
+            let Some((label, code)) = arg.split_once(' ') else { return "js 要給視窗與程式碼".into() };
+            let Some(w) = app.get_webview_window(label) else { return format!("沒有視窗 {label}") };
+            let id = JS_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let wrapped = format!(
+                "(async () => {{ const rep = (ok, v) => window.__TAURI_INTERNALS__.invoke('verify_report', {{ id: {id}, ok, text: String(v) }}); \
+                 try {{ const v = await (async () => {{ {code} }})(); await rep(true, v); }} catch (e) {{ await rep(false, e && e.stack || e); }} }})()"
+            );
+            match w.eval(&wrapped) {
+                Ok(()) => format!("sent {id}"),
+                Err(e) => format!("失敗：{e}"),
+            }
         }
         "quit" => {
             app.exit(0);

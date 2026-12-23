@@ -33,7 +33,7 @@
   const terms = $derived(searchTerms(query));
   const pinnedCount = $derived(clips.filter((c) => c.pinned).length);
   const filtering = $derived(query.trim() !== "" || filter !== "all");
-  const menuItems = $derived(filterActions(actionsFor(current), menuQuery));
+  const menuItems = $derived(filterActions(actionsFor(current, status?.ocr_enabled ?? true), menuQuery));
 
   /** 第 i 列上方要不要顯示分組標題：釘選依分組分段，接著是「最近」。 */
   function groupHeader(i: number): string | null {
@@ -204,7 +204,7 @@
 
   async function runAction(id: ActionId) {
     const c = current;
-    const item = actionsFor(c).find((a) => a.id === id);
+    const item = actionsFor(c, status?.ocr_enabled ?? true).find((a) => a.id === id);
     if (!c || !item) return;
     if (item.disabled) {
       say(item.disabled);
@@ -297,6 +297,7 @@
   function ocrNote(c: Clip): string {
     switch (c.ocr_status) {
       case null:
+        if (status && !status.ocr_enabled) return "文字辨識已在設定裡關閉，打開後會補辨識這張圖";
         return status?.ocr_engine ? "正在辨識圖中文字…" : "這台電腦沒有可用的文字辨識";
       case "empty":
         return "圖裡沒有辨識出文字";

@@ -62,11 +62,17 @@
     await loadDays(true, shiftDate(date, 1));
     const hit = days.find((d) => d.date <= date);
     if (!hit) {
-      say(`${date} 以前沒有紀錄`);
+      // 那天以前什麼都沒有：回到最近的日子，不要留一個空清單
+      await loadDays(true);
+      say(`${date} 以前沒有紀錄，回到最近的日子`);
+      if (days[0]) await select(days[0].date);
       return;
     }
     if (hit.date !== date) say(`${date} 沒有紀錄，改看 ${hit.date}`);
     await select(hit.date, hit.date === date ? clip : null);
+    if (clip !== null && hit.date === date && !entries.some((e) => e.clip.id === clip)) {
+      say(`這一筆在 ${date} 的複製紀錄已經被清掉，只剩內容本身`);
+    }
   }
 
   async function exportDay(format: "md" | "json") {

@@ -22,13 +22,14 @@ export interface MenuAction {
   danger?: boolean;
 }
 
-export function actionsFor(c: Clip | null): MenuAction[] {
+/** ocrOn：設定裡文字辨識有沒有開。關著時還沒辨識的圖不會被辨識，原因要照實說。 */
+export function actionsFor(c: Clip | null, ocrOn = true): MenuAction[] {
   if (!c) return [];
   const img = c.kind === "image";
   const hasOcr = img && !!c.ocr;
   const ocrWhy =
     !img ? "只有圖片有這個動作"
-    : c.ocr_status === null ? "還在辨識文字"
+    : c.ocr_status === null ? (ocrOn ? "還在辨識文字" : "文字辨識已在設定裡關閉")
     : c.ocr_status === "empty" ? "圖裡沒有辨識出文字"
     : c.ocr_status === "skipped" ? "這張圖沒有原圖或文字辨識已關閉"
     : c.ocr_status === "failed" ? "文字辨識失敗"

@@ -433,7 +433,7 @@ pub fn days(state: State<AppState>, before: Option<String>, limit: Option<usize>
 #[tauri::command]
 pub fn day_clips(state: State<AppState>, date: String, limit: Option<usize>, offset: Option<usize>) -> Res<Vec<DayEntry>> {
     let day = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{date}"))?;
-    state.store().day_clips(day, limit.unwrap_or(300), offset.unwrap_or(0)).map_err(err)
+    state.store().day_clips(day, limit.unwrap_or(usize::MAX), offset.unwrap_or(0)).map_err(err)
 }
 
 // 匯出

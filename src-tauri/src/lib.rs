@@ -6,6 +6,7 @@ mod platform;
 mod state;
 mod summary;
 mod tray;
+mod verify;
 
 use pastes_core::privacy::{decide, Decision, Guard};
 use pastes_core::store::{default_root, now_ms};
@@ -104,6 +105,7 @@ pub fn run() {
             start_ocr(handle.clone());
             start_housekeeping(handle.clone());
             summary::start_scheduler(handle.clone());
+            verify::start(handle.clone());
 
             // 開發與截圖用：PASTES_DEBUG_SHOW=panel 或 main，啟動後直接顯示那個視窗
             if let Some(which) = std::env::var("PASTES_DEBUG_SHOW").ok().filter(|w| !w.is_empty()) {

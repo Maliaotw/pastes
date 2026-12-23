@@ -29,8 +29,14 @@ fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
+/// 平常是系統剪貼簿。驗證時設 `PASTES_PASTEBOARD=<名稱>` 改用具名的剪貼簿：
+/// 測試寫入的內容不會蓋掉使用者的剪貼簿，也不會被使用者正在用的 pastes 記錄。
 fn pasteboard() -> Retained<NSPasteboard> {
-    unsafe { NSPasteboard::generalPasteboard() }
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match NAME.get_or_init(|| std::env::var("PASTES_PASTEBOARD").ok().filter(|s| !s.is_empty())) {
+        Some(name) => unsafe { NSPasteboard::pasteboardWithName(&ns(name)) },
+        None => unsafe { NSPasteboard::generalPasteboard() },
+    }
 }
 
 pub fn change_count() -> i64 {

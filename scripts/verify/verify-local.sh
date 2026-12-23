@@ -1,0 +1,229 @@
+#!/bin/bash
+# pastes 本機驗收：可以在自己的 Mac 上跑，不需要輔助使用權限、不需要 sudo。
+#
+#   scripts/verify/verify-local.sh [輸出資料夾]
+#
+# 先 `npm run tauri build -- --bundles app` 與 `cargo build --release -p pastes-core --bin pastes-cli`。
+#
+# 不動使用者的東西：
+# - 資料放在輸出資料夾（PASTES_HOME），不碰 ~/.pastes、~/Documents
+# - 用具名的剪貼簿（PASTES_PASTEBOARD），不蓋掉系統剪貼簿，正在用的 pastes 也不會記錄
+# - 不改權限資料庫、不關使用者的 App；只關自己開的測試 App
+# 會看得到的：全螢幕那一項會開一個測試視窗並切成全螢幕約 10 秒，然後自己結束。
+#
+# 用 App 的驗證通道（PASTES_VERIFY_CMDS，見 src-tauri/src/verify.rs）代替按快捷鍵與點選單列，
+# 走的是同一段程式。要真的按鍵、貼到別的 App、看畫面的項目，列在 README「手動驗收」。
+# 每項一列 results.tsv：編號、pass/fail、說明。編號對應 README 驗收步驟（P1-、P2- 開頭）。
+
+set -u
+export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+OUT=${1:-$(mktemp -d "${TMPDIR:-/tmp}/pastes-verify.XXXXXX")}
+mkdir -p "$OUT/work"
+OUT=$(cd "$OUT" && pwd)
+APP=${PASTES_APP:-$ROOT/target/release/bundle/macos/pastes.app}
+CLI=${PASTES_CLI:-$ROOT/target/release/pastes-cli}
+FIX=$HERE/fixtures
+HOME_DIR=$OUT/home
+DB=$HOME_DIR/pastes.sqlite
+PB=pastes-verify-$$
+CMDS=$OUT/cmds.txt
+ERR=$OUT/app.err
+RES=$OUT/results.tsv
+LOG=$OUT/verify.log
+: >"$RES"; : >"$LOG"; : >"$CMDS"
+
+[ -x "$APP/Contents/MacOS/pastes" ] || { echo "找不到 ${APP}，先 npm run tauri build -- --bundles app" >&2; exit 2; }
+[ -x "$CLI" ] || { echo "找不到 ${CLI}，先 cargo build --release -p pastes-core --bin pastes-cli" >&2; exit 2; }
+
+log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
+result() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$RES"; log "== $1 $2：$3"; }
+pass() { result "$1" pass "$2"; }
+fail() { result "$1" fail "$2"; }
+sql() { sqlite3 -batch -noheader "$DB" "$1" 2>>"$LOG"; }
+q() { printf "%s" "$1" | sed "s/'/''/g"; }
+
+# ---------- 工具 ----------
+log "編譯驗證小工具"
+swiftc -O "$HERE/pbtool.swift" -o "$OUT/work/pbtool" 2>>"$LOG" || { echo "pbtool 編譯失敗" >&2; exit 2; }
+swiftc -O "$HERE/wintool.swift" -o "$OUT/work/wintool" 2>>"$LOG" || { echo "wintool 編譯失敗" >&2; exit 2; }
+FSAPP=$OUT/work/FullscreenTest.app
+mkdir -p "$FSAPP/Contents/MacOS" && cp "$OUT/work/wintool" "$FSAPP/Contents/MacOS/wintool"
+cat >"$FSAPP/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>wintool</string><key>CFBundleIdentifier</key><string>tw.maliao.pastes.verify-fullscreen</string><key>CFBundleName</key><string>wintool</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
+EOF
+P() { "$OUT/work/pbtool" "$PB" "$@"; }
+WT() { "$OUT/work/wintool" "$@"; }
+
+# 等某段文字被記錄（最多 3 秒）
+wait_clip() {
+  local t; t=$(q "$1")
+  for _ in $(seq 1 30); do
+    local id; id=$(sql "select id from clips where text='$t' or masked='$t' order by last_seen desc limit 1")
+    [ -n "$id" ] && { echo "$id"; return 0; }
+    sleep 0.1
+  done
+  return 1
+}
+# 確定某段文字「沒有」被記錄（等 2.5 秒：監看 250ms 一次，空白時最多重讀 2 秒）
+no_clip() {
+  sleep 2.5
+  local t; t=$(q "$1")
+  [ "$(sql "select count(*) from clips where text like '%$t%' or masked like '%$t%'")" = "0" ]
+}
+# 送一個驗證指令，等 App 回報結果
+NCMD=0
+vcmd() {
+  NCMD=$((NCMD + 1))
+  printf '%s\n' "$*" >>"$CMDS"
+  for _ in $(seq 1 80); do
+    local line; line=$(grep -m1 "^\[verify\] $NCMD " "$ERR" 2>/dev/null)
+    [ -n "$line" ] && { echo "${line#*→ }"; return 0; }
+    sleep 0.1
+  done
+  echo "逾時"; return 1
+}
+
+# ---------- 開 App ----------
+mkdir -p "$HOME_DIR"
+log "啟動 ${APP}（PASTES_HOME=${HOME_DIR}，剪貼簿 ${PB}）"
+PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
+  "$APP/Contents/MacOS/pastes" >"$OUT/app.log" 2>"$ERR" &
+PID=$!
+cleanup() { kill "$PID" 2>/dev/null; pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; }
+trap cleanup EXIT
+for _ in $(seq 1 50); do [ -f "$DB" ] && grep -q '面板模式' "$ERR" 2>/dev/null && break; sleep 0.2; done
+sleep 1
+
+# P1-1 選單列 App：沒有 Dock 圖示（accessory），選單列有圖示（狀態列層級 25 的視窗）
+policy=$(WT policy "$PID"); vcmd state >/dev/null; tray=$(grep -m1 '^\[verify\] state tray' "$ERR")
+case "$policy $tray" in
+  "accessory "*"present rect=Some"*) pass P1-1 "App 啟動後是選單列 App（activationPolicy=accessory，不在 Dock），選單列圖示已放上選單列（${tray#*rect=}）";;
+  *) fail P1-1 "activationPolicy=${policy}；${tray:-沒有選單列圖示的狀態}";;
+esac
+
+# ---------- 擷取 ----------
+P text 'kubectl get pods'; id=$(wait_clip 'kubectl get pods')
+[ -n "$id" ] && [ "$(sql "select kind from clips where id=$id")" = code ] && pass P1-3 "指令 kubectl get pods 記成「程式碼」" || fail P1-3 "id=${id:-沒記錄} kind=$(sql "select kind from clips where id=${id:-0}")"
+
+P html '<b>粗體字</b> 和一般字 pastes-rich' '粗體字 和一般字 pastes-rich'; id=$(wait_clip '粗體字 和一般字 pastes-rich')
+fmt=$(sql "select format from blobs where clip_id=${id:-0} and format in ('public.html','public.rtf') limit 1")
+[ -n "$id" ] && [ "$(sql "select kind from clips where id=$id")" = text ] && [ -n "$fmt" ] && pass P1-4 "含格式的文字記成「文字」，另存 ${fmt}（↵ 保留格式、⇧↵ 去掉格式用）" || fail P1-4 "id=${id:-沒記錄} 格式=${fmt:-沒有}"
+
+P text 'https://github.com/Maliaotw/pastes'; l=$(wait_clip 'https://github.com/Maliaotw/pastes')
+P text '#2563EB'; c=$(wait_clip '#2563EB')
+kl=$(sql "select kind from clips where id=${l:-0}"); kc=$(sql "select kind from clips where id=${c:-0}")
+[ "$kl" = link ] && [ "$kc" = color ] && pass P1-5 "網址記成「連結」、#2563EB 記成「顏色」" || fail P1-5 "網址 ${kl:-沒記錄}、顏色 ${kc:-沒記錄}"
+
+before=$(sql "select count(*) from clips where kind='image'")
+P image "$FIX/wrapped_token.png"; sleep 1.2
+img=$(sql "select id from clips where kind='image' order by id desc limit 1")
+bp=$(sql "select path from blobs where clip_id=${img:-0} and format='public.png' limit 1")
+[ "$(sql "select count(*) from clips where kind='image'")" -gt "$before" ] && [ -f "$bp" ] && pass P1-6 "剪貼簿上的圖片記成「圖片」，原圖存在 blobs" || fail P1-6 "圖片 id=${img:-沒記錄} 原圖=${bp:-沒有}"
+
+touch "$OUT/work/finder-file.txt"
+P files "$OUT/work/finder-file.txt"; sleep 1.2
+kf=$(sql "select kind||' '||text from clips where kind='file' order by id desc limit 1")
+case "$kf" in "file "*finder-file.txt*) pass P1-7 "Finder 複製的檔案記成「檔案」，存路徑";; *) fail P1-7 "最新的檔案紀錄：${kf:-沒有}";; esac
+
+P text 'dup-check 重複測試'; wait_clip 'dup-check 重複測試' >/dev/null; P text 'dup-other 中間'; wait_clip 'dup-other 中間' >/dev/null
+P text 'dup-check 重複測試'; sleep 1
+n=$(sql "select count(*)||' '||max(copy_count) from clips where text='dup-check 重複測試'")
+top=$(sql "select text from clips where pinned=0 order by last_seen desc limit 1")
+[ "$n" = "1 2" ] && [ "$top" = 'dup-check 重複測試' ] && pass P1-8 "同一段複製兩次：1 筆、2 次、排到最上面" || fail P1-8 "筆數與次數 ${n}，最上面「${top}」"
+
+# 別的 App 先清空剪貼簿、0.7 秒後才寫入：監看讀到空的那一刻不能把這次複製丟掉
+P slow 700 'slow-writer 慢慢寫入的一筆'
+id=$(wait_clip 'slow-writer 慢慢寫入的一筆')
+[ -n "$id" ] && pass S-1 "剪貼簿清空 0.7 秒後才寫入內容，仍然記錄到（讀到空的時候會重讀）" || fail S-1 "清空後才寫入的內容沒有記錄"
+
+# ---------- 隱私 ----------
+P concealed 'secret-from-1password 機密'
+no_clip 'secret-from-1password' && pass P1-18 "標成 org.nspasteboard.ConcealedType 的內容沒有記錄" || fail P1-18 "機密格式的內容被記錄了"
+
+P text 'password=abc12345'; id=$(wait_clip 'password=abc12345')
+masked=$(sql "select redacted||' '||coalesce(masked,'') from clips where id=${id:-0}")
+hits=$("$CLI" --home "$HOME_DIR" search abc12345 2>&1 | tail -1)
+case "$masked" in "1 "*已遮蔽*) case "$hits" in 0\ 筆*) pass P1-19 "password=abc12345 遮蔽顯示「${masked#1 }」，搜尋 abc12345 0 筆";; *) fail P1-19 "遮蔽了但搜得到：${hits}";; esac;; *) fail P1-19 "沒有遮蔽：${masked:-沒記錄}";; esac
+
+vcmd menu pause:30 >/dev/null
+P text 'while-paused 暫停中'
+paused_ok=no; no_clip 'while-paused' && paused_ok=yes
+vcmd menu resume >/dev/null
+P text 'after-resume 恢復後'; r=$(wait_clip 'after-resume 恢復後')
+[ "$paused_ok" = yes ] && [ -n "$r" ] && pass P1-20 "選單「暫停記錄 30 分鐘」後複製沒記錄；「恢復記錄」後恢復" || fail P1-20 "暫停中沒記錄=${paused_ok}，恢復後=${r:-沒記錄}"
+
+vcmd menu ignore >/dev/null
+P text 'ignored-first 要忽略'; ig=no; no_clip 'ignored-first' && ig=yes
+P text 'ignored-second 要記錄'; s2=$(wait_clip 'ignored-second 要記錄')
+[ "$ig" = yes ] && [ -n "$s2" ] && pass P1-21 "「忽略下一次複製」後第一次沒記錄、第二次有" || fail P1-21 "第一次沒記錄=${ig}，第二次=${s2:-沒記錄}"
+
+# 「忽略下一次」遇到清空後才寫入的複製：要忽略的是那次複製的內容，不是清空的瞬間
+vcmd menu ignore >/dev/null
+P slow 700 'ignored-slow 慢寫入要忽略'; igs=no; no_clip 'ignored-slow' && igs=yes
+P text 'after-ignored-slow 要記錄'; s3=$(wait_clip 'after-ignored-slow 要記錄')
+[ "$igs" = yes ] && [ -n "$s3" ] && pass S-2 "「忽略下一次」遇到清空 0.7 秒後才寫入的複製：那次內容沒記錄，下一次有" || fail S-2 "慢寫入的內容沒記錄=${igs}，下一次=${s3:-沒記錄}"
+
+k=$(sql "select id from clips where text='kubectl get pods'")
+sql "update clips set pinned=1, pin_sort=1 where id=${k:-0}"
+recent=$(sql "select count(*) from clips where pinned=0 and keep=0")
+vcmd menu delete15 >/dev/null; sleep 0.5
+left=$(sql "select count(*) from clips where pinned=0 and keep=0"); pinned=$(sql "select count(*) from clips where pinned=1")
+[ "$recent" -gt 0 ] && [ "$left" = 0 ] && [ "$pinned" = 1 ] && pass P1-22 "「刪除最近 15 分鐘」刪掉 ${recent} 筆，釘選的 1 筆還在" || fail P1-22 "刪除前 ${recent} 筆，刪除後剩 ${left} 筆，釘選 ${pinned} 筆"
+
+# ---------- 第二期：圖片文字辨識與截圖判斷 ----------
+P image "$FIX/zh_lines.png"; t0=$(date +%s)
+zh=""; for _ in $(seq 1 100); do zh=$(sql "select id from clips where kind='image' and ocr_status='done' and ocr_masked like '%報表%'"); [ -n "$zh" ] && break; sleep 0.1; done
+secs=$(( $(date +%s) - t0 ))
+if [ -n "$zh" ]; then
+  s1=$("$CLI" --home "$HOME_DIR" search 報表 | grep -c "^#$zh "); s2=$("$CLI" --home "$HOME_DIR" search connection | grep -c "^#$zh "); s3=$("$CLI" --home "$HOME_DIR" search abc12345 2>&1 | tail -1)
+  om=$(sql "select ocr_masked from clips where id=$zh" | tr '\n' '|')
+  if [ "$s1" = 1 ] && [ "$s2" = 1 ] && case "$s3" in 0\ 筆*) true;; *) false;; esac && case "$om" in *已遮蔽*) true;; *) false;; esac; then
+    pass P2-ocr "截圖裡的中文「報表」與英文「connection」都搜得到（約 ${secs} 秒內辨識完）；圖中的 password=abc12345 遮蔽、搜不到"
+  else fail P2-ocr "報表=${s1} connection=${s2} abc12345=${s3} 圖中文字=${om}"; fi
+else fail P2-ocr "10 秒內沒有辨識出「報表」：$(sql "select ocr_status||' '||coalesce(ocr_masked,'') from clips where kind='image' order by id desc limit 1")"; fi
+
+P image-url "$FIX/wrapped_token.png" 'https://example.com/a.png'; sleep 1
+sh=$(sql "select shot from clips where kind='image' order by last_seen desc limit 1")
+[ "$sh" = 0 ] && pass P2-shot-web "附網址的圖片（瀏覽器「拷貝影像」）不標成截圖" || fail P2-shot-web "附網址的圖片 shot=${sh}"
+
+# ---------- 第二期：全螢幕 App 上的快速面板與釘圖 ----------
+open -n "$FSAPP" --args fullscreen-app 12
+for _ in $(seq 1 40); do [ "$(WT fullscreen-on)" = yes ] && break; sleep 0.25; done
+fs=$(WT fullscreen-on); sleep 1
+vcmd panel >/dev/null; sleep 0.8
+panel_on=$(WT onscreen "$PID" | awk '$1==1000' | wc -l | tr -d ' ')
+st_panel=$(grep '^\[verify\] state panel' "$ERR" | tail -1)
+pinr=$(vcmd pin "$zh"); sleep 1.2
+pin_on=$(WT onscreen "$PID" | awk '$1==3' | wc -l | tr -d ' ')
+panel_after=$(WT onscreen "$PID" | awk '$1==1000' | wc -l | tr -d ' ')
+fs_after=$(WT fullscreen-on)
+log "全螢幕：全螢幕 App=${fs}/${fs_after}，面板在畫面上=${panel_on}，釘圖=${pinr} 在畫面上=${pin_on}，釘圖後面板=${panel_after}"
+if [ "$fs" = yes ] && [ "$fs_after" = yes ] && [ "$panel_on" -ge 1 ] && [ "$pin_on" -ge 1 ] && [ "$panel_after" = 0 ]; then
+  pass P2-fullscreen "全螢幕 App 前景時：叫出的面板在同一個畫面上；⌘T 後面板收起、釘圖出現在全螢幕畫面上，全螢幕 App 還在前面"
+else fail P2-fullscreen "全螢幕 App=${fs}/${fs_after}，面板 ${panel_on}，釘圖（${pinr}）${pin_on}，釘圖後面板 ${panel_after}"; fi
+pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; sleep 2
+pin_still=$(WT onscreen "$PID" | awk '$1==3' | wc -l | tr -d ' ')
+[ "$pin_still" -ge 1 ] && pass P2-pin-spaces "離開全螢幕回到一般桌面，釘圖還在（出現在所有桌面）" || fail P2-pin-spaces "離開全螢幕後釘圖不在畫面上"
+
+# ---------- 資料 ----------
+LEG=$OUT/work/legacy; mkdir -p "$LEG/20261201" "$LEG/20261202"
+printf 'legacy one 舊版第一筆' >"$LEG/20261201/093000"; printf 'legacy two 舊版第二筆' >"$LEG/20261201/101500"; printf 'legacy three 舊版第三筆' >"$LEG/20261202/140000"
+"$CLI" --home "$HOME_DIR" import "$LEG" >>"$LOG" 2>&1; n1=$(sql "select count(*) from clips where keep=1")
+"$CLI" --home "$HOME_DIR" import "$LEG" >>"$LOG" 2>&1; n2=$(sql "select count(*) from clips where keep=1")
+[ "$n1" = 3 ] && [ "$n2" = 3 ] && pass P1-26 "匯入舊版資料夾 3 筆，再匯入一次還是 3 筆（App 開著時用 pastes-cli 匯入）" || fail P1-26 "第一次 ${n1} 筆，第二次 ${n2} 筆"
+
+exp=$("$CLI" --home "$HOME_DIR" export --json 2>>"$LOG")
+if echo "$exp" | grep -q 'legacy one' && ! echo "$exp" | grep -q 'abc12345'; then pass P2-export "匯出 JSON 有紀錄，敏感字串已遮蔽"; else fail P2-export "匯出內容不對（有沒有 legacy one、abc12345 是否遮蔽）"; fi
+
+BH=$OUT/work/bench; mkdir -p "$BH"
+"$CLI" --home "$BH" bench 100000 >"$OUT/bench.txt" 2>&1
+worst=$(grep '^搜尋' "$OUT/bench.txt" | awk '{print $(NF-1)}' | sort -n | tail -1)
+if [ -n "$worst" ] && awk -v w="$worst" 'BEGIN{exit !(w < 100)}'; then pass P1-27 "10 萬筆搜尋最慢 ${worst} ms（目標 100 ms 以內）"; else fail P1-27 "最慢 ${worst:-?} ms：$(tr '\n' ' ' <"$OUT/bench.txt")"; fi
+
+vcmd quit >/dev/null; sleep 1
+np=$(awk -F'\t' '$2=="pass"' "$RES" | wc -l | tr -d ' '); nf=$(awk -F'\t' '$2=="fail"' "$RES" | wc -l | tr -d ' ')
+log "完成：${np} pass、${nf} fail。結果 $RES"
+[ "$nf" = 0 ]

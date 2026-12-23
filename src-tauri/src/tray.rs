@@ -9,7 +9,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-const TRAY_ID: &str = "pastes";
+pub(crate) const TRAY_ID: &str = "pastes";
 
 fn icon(paused: bool) -> Image<'static> {
     let bytes: &'static [u8] = if paused { include_bytes!("../icons/tray-paused.png") } else { include_bytes!("../icons/tray.png") };
@@ -130,7 +130,7 @@ pub fn refresh(app: &AppHandle) {
     });
 }
 
-fn on_menu(app: &AppHandle, id: &str) {
+pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     let state = app.state::<AppState>();
     match id {
         "panel" => crate::toggle_panel(app),

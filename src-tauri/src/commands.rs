@@ -76,6 +76,7 @@ pub fn do_paste(app: &AppHandle, id: i64, mode: &str) -> Res<PasteResult> {
         return Ok(PasteResult { pasted: false, copied: true, message: "已複製，按 ⌘V 貼上。給輔助使用權限後可直接貼上。".into() });
     }
     let prev = state.rt().prev_app.clone();
+    let prev_pid = prev.as_ref().map(|p| p.pid);
     if let Some(panel) = app.get_webview_window(PANEL) {
         let _ = panel.hide();
     }
@@ -89,12 +90,30 @@ pub fn do_paste(app: &AppHandle, id: i64, mode: &str) -> Res<PasteResult> {
         let _ = app2;
     });
     let _ = rx.recv_timeout(Duration::from_millis(500));
-    // 等前一個 App 真的回到前景再送 ⌘V
-    std::thread::sleep(Duration::from_millis(90));
+    // 等前一個 App 真的回到前景再送 ⌘V。原本固定等 90ms，CI 的 Intel Mac 上不夠：
+    // ⌘V 送出時 TextEdit 還沒回到前景，結果什麼都沒貼上。改成看前景 App，最多等 800ms。
+    wait_until_front(prev_pid);
     match platform::post_paste() {
         Ok(()) => Ok(PasteResult { pasted: true, copied: true, message: "已貼上".into() }),
         Err(e) => Ok(PasteResult { pasted: false, copied: true, message: format!("已複製，但自動貼上失敗：{e}") }),
     }
+}
+
+/// 等到前景 App 的 pid 是 `pid`（最多 800ms），再多等一點讓它的視窗拿到焦點。沒有 pid 就固定等 90ms。
+fn wait_until_front(pid: Option<i32>) {
+    let Some(pid) = pid else {
+        std::thread::sleep(Duration::from_millis(90));
+        return;
+    };
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(800) {
+        if platform::frontmost().is_some_and(|f| f.pid == pid) {
+            std::thread::sleep(Duration::from_millis(40));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    eprintln!("[pastes] 等不到原本的 App 回到前景，照樣送出 ⌘V");
 }
 
 #[tauri::command]

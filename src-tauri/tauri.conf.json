@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "pastes",
+  "version": "0.1.0",
+  "identifier": "tw.maliao.pastes",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "panel",
+        "url": "panel.html",
+        "title": "pastes",
+        "width": 760,
+        "height": 480,
+        "resizable": false,
+        "decorations": false,
+        "visible": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true,
+        "shadow": true,
+        "focus": true,
+        "center": true
+      },
+      {
+        "label": "main",
+        "url": "main.html",
+        "title": "pastes",
+        "width": 1040,
+        "height": 680,
+        "minWidth": 720,
+        "minHeight": 480,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'",
+      "assetProtocol": { "enable": true, "scope": [] }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "Productivity",
+    "shortDescription": "鍵盤叫出的剪貼簿紀錄，搭配本機模型每日總結",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "../scripts/pastes_daily.py": "pastes_daily.py",
+      "../rules/secret_patterns.json": "secret_patterns.json"
+    },
+    "macOS": { "minimumSystemVersion": "12.0" }
+  }
+}

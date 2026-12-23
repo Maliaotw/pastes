@@ -78,8 +78,16 @@
     }
   }
 
-  async function startDrag(e: MouseEvent) {
-    if (e.button !== 0 || e.detail > 1 || !inTauri) return;
+  // 按下後真的移動了才開始拖曳；一按下就交給視窗系統拖曳的話，雙擊的第二下會被吃掉，雙擊關閉就失效
+  let press: { x: number; y: number } | null = null;
+  function onDown(e: MouseEvent) {
+    if (e.button !== 0 || e.detail > 1) return;
+    press = { x: e.screenX, y: e.screenY };
+  }
+  async function onMove(e: MouseEvent) {
+    if (!press || !(e.buttons & 1) || !inTauri) return;
+    if (Math.abs(e.screenX - press.x) + Math.abs(e.screenY - press.y) < 4) return;
+    press = null;
     const { w } = await win();
     await w.startDragging();
   }
@@ -109,7 +117,9 @@
   role="img"
   aria-label={clip?.image ? `釘在螢幕上的${clip.shot ? "截圖" : "圖片"}，${clip.image.width} × ${clip.image.height}。拖曳移動，滾輪縮放，Esc 或雙擊關閉` : "釘圖"}
   onwheel={onWheel}
-  onmousedown={startDrag}
+  onmousedown={onDown}
+  onmousemove={onMove}
+  onmouseup={() => (press = null)}
   ondblclick={close}
 >
   {#if clip?.image}

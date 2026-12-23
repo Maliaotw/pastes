@@ -330,7 +330,14 @@
   }
 
   function rowTitle(c: Clip): string {
-    if (c.kind === "image") return c.image ? `圖片 ${c.image.width} × ${c.image.height}` : "圖片";
+    if (c.kind === "image") {
+      const base = c.image ? `${kindLabel(c)} ${c.image.width} × ${c.image.height}` : kindLabel(c);
+      if (!c.ocr) return base;
+      // 有辨識出文字時，顯示命中搜尋字的那一行（沒有就第一行），列表上就看得到為什麼搜到它
+      const lines = c.ocr.split("\n").filter((l) => l.trim());
+      const hit = lines.find((l) => terms.some((t) => l.toLowerCase().includes(t.toLowerCase()))) ?? lines[0];
+      return hit ? `${base} · ${hit}` : base;
+    }
     return c.title || "（空白）";
   }
 
@@ -360,7 +367,7 @@
   });
 </script>
 
-<div class="panel" role="dialog" aria-label="pastes 快速面板">
+<div class={["panel", { "previewing": previewOpen || menuOpen }]} role="dialog" aria-label="pastes 快速面板">
   {#if status && !status.recording}
     <div class="banner warn" role="status">
       <span>{pauseText(status.paused_until, status.paused_forever)}。這段時間複製的內容不會保存。</span>
@@ -466,12 +473,10 @@
             <img class="big-img" src={fileSrc(current.image.path ?? current.image.thumb)} alt={`剪貼簿圖片，${current.image.width} × ${current.image.height}，來自 ${current.source_app ?? "未知來源"}`} />
             <p class="small">{current.image.width} × {current.image.height}{current.image.bytes ? ` · ${bytes(current.image.bytes)}` : ""}{current.image.path ? "" : " · 原圖超過大小上限，只留縮圖"}</p>
             <div class="ocr">
-              <p class="ocr-head">圖中文字{#if current.ocr_redacted}<span class="ocr-tag">已遮蔽</span>{/if}</p>
+              <p class="ocr-head">圖中文字{#if current.ocr_redacted}<span class="ocr-tag">已遮蔽</span>{/if}{#if !current.ocr}<span class="ocr-note">{ocrNote(current)}</span>{/if}</p>
               {#if current.ocr}
                 <pre>{ocrRevealed?.id === current.id ? ocrRevealed.text : current.ocr}</pre>
                 {#if current.ocr_redacted}<button type="button" class="btn" onclick={() => revealOcr(current!)}>{ocrRevealed?.id === current.id ? "隱藏" : "顯示原文"}</button>{/if}
-              {:else}
-                <p class="small">{ocrNote(current)}</p>
               {/if}
             </div>
           {:else if current.kind === "link"}
@@ -599,7 +604,9 @@
   .ocr { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; align-items: flex-start; }
   .ocr pre { width: 100%; max-height: 120px; overflow: auto; font-size: 12.5px; }
   .ocr-head { margin: 0; font-size: 12px; font-weight: 600; color: var(--fg-2); display: flex; gap: 6px; align-items: center; }
+  .ocr-note { font-weight: 400; color: var(--fg-3); }
   .ocr-tag { font-weight: 600; font-size: 11px; color: var(--warn-fg); background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 4px; padding: 0 5px; }
+  .previewing .search input { caret-color: transparent; }
   .big { position: absolute; inset: 0 0 34px 0; background: var(--bg); display: flex; flex-direction: column; z-index: 5; border-bottom: 1px solid var(--border); }
   .big-head { display: flex; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 12px; }
   .big-body { flex: 1; min-height: 0; overflow: auto; padding: 14px; display: flex; align-items: flex-start; justify-content: center; }
@@ -635,7 +642,7 @@
   .strong { font-weight: 600; }
   .url, .path { font-size: 12px; color: var(--accent-text); word-break: break-all; }
   .path { color: var(--fg); }
-  .big-img { max-width: 100%; max-height: 240px; border-radius: 8px; border: 1px solid var(--border); display: block; }
+  .big-img { max-width: 100%; max-height: 140px; border-radius: 8px; border: 1px solid var(--border); display: block; }
   .color-row { display: flex; gap: 12px; align-items: center; }
   .swatch { width: 56px; height: 56px; border-radius: 10px; border: 1px solid var(--border); }
   .secret { border: 1px dashed var(--warn-border); background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; font-size: 13px; }

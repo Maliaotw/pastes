@@ -105,7 +105,7 @@ pub fn run() {
             summary::start_scheduler(handle.clone());
 
             // 開發與截圖用：PASTES_DEBUG_SHOW=panel 或 main，啟動後直接顯示那個視窗
-            if let Ok(which) = std::env::var("PASTES_DEBUG_SHOW") {
+            if let Some(which) = std::env::var("PASTES_DEBUG_SHOW").ok().filter(|w| !w.is_empty()) {
                 match which.as_str() {
                     "panel" => toggle_panel(&handle),
                     "main" => commands::show_main(&handle, "summary"),

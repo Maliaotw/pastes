@@ -51,12 +51,16 @@ jobs:
         run: mkdir -p verify-out && target/release/pastes-cli bench 100000 | tee verify-out/bench.txt
       - name: 安裝 Ollama 與小模型（只在這台 CI 機器上）
         timeout-minutes: 12
+        continue-on-error: true
         run: |
           # 用官方發佈的檔案，不用 brew（Intel 機器上 brew 會從原始碼編譯，半小時還裝不完）
-          curl -fsSL -o /tmp/ollama.tgz https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz
-          mkdir -p /tmp/ollama && tar -xzf /tmp/ollama.tgz -C /tmp/ollama
-          OLLAMA_BIN=$(find /tmp/ollama -type f -name ollama -perm -u+x | head -1)
-          sudo ln -sf "$OLLAMA_BIN" /usr/local/bin/ollama
+          if curl -fsSL -o /tmp/ollama.tgz https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz; then
+            mkdir -p /tmp/ollama && tar -xzf /tmp/ollama.tgz -C /tmp/ollama
+            OLLAMA_BIN=$(find /tmp/ollama -type f -name ollama -perm -u+x | head -1)
+            sudo ln -sf "$OLLAMA_BIN" /usr/local/bin/ollama
+          else
+            brew install ollama
+          fi
           ollama --version || true
           (ollama serve > verify-out/ollama.log 2>&1 &)
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done

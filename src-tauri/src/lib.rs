@@ -134,9 +134,10 @@ pub fn toggle_panel(app: &AppHandle) {
     }
     center_on_cursor_monitor(&panel);
     let _ = panel.show();
-    // non-activating 面板不要用 set_focus：tao 的 set_focus 會 activateIgnoringOtherApps，整個 App 搶到前景，
-    // 全螢幕 App 就失去 active。PASTES_PANEL_FOCUS=app 可切回舊做法比較。
-    if platform::panel_is_nonactivating(&panel) && std::env::var("PASTES_PANEL_FOCUS").as_deref() != Ok("app") {
+    // 面板是 NSPanel 後，仍用 set_focus（會啟動 App）：CI 上比較過，全螢幕 App 上兩種都叫得出面板、打得了字，
+    // 但不啟動 App 時，用過選單列或輔助使用工具查詢後，面板會失去 key window 而被收起。
+    // PASTES_PANEL_FOCUS=key 可改成不啟動 App 的做法（Spotlight 式）比較。
+    if platform::panel_is_nonactivating(&panel) && std::env::var("PASTES_PANEL_FOCUS").as_deref() == Ok("key") {
         platform::make_key_without_activating(&panel);
     } else {
         let _ = panel.set_focus();

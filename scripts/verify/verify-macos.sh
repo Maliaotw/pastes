@@ -325,15 +325,15 @@ te_front; open_panel; typ zzz; key esc; s1=$("$H" panel); shot 15-esc-once
 key esc; panel_wait hidden; s2=$("$H" panel); sleep 0.5; f=$("$H" frontmost)
 if [ "$s1" = shown ] && [ "$s2" = hidden ] && [ "$f" = "$TE" ]; then pass 15 "第一次 Esc 清空搜尋、面板還在；第二次收起，焦點回到 TextEdit"; else fail 15 "第一次後 ${s1}，第二次後 ${s2}，前景 $f"; fi
 
-# 四種面板做法各試一次，每種都重開 App。App 預設是 panel（non-activating NSPanel、不啟動 App）；
-# join、move、panel+app（NSPanel 但仍用 set_focus 啟動 App）是比較用
+# 四種面板做法各試一次，每種都重開 App。App 預設是 panel（NSPanel、叫出時啟動 App）；
+# join、move、panel+key（NSPanel、不啟動 App）是比較用
 te_front
 "$H" ax-fullscreen "$TE" 2>>"$LOG" || key ctrl+cmd+f
 sleep 3
 if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
   fs_ok=""; fs_note=""
-  for PANEL_MODE in join move panel+app panel; do
-    PANEL_FOCUS=""; [ "$PANEL_MODE" = panel+app ] && PANEL_FOCUS=app
+  for PANEL_MODE in join move panel+key panel; do
+    PANEL_FOCUS=""; [ "$PANEL_MODE" = panel+key ] && PANEL_FOCUS=key
     stop_app; start_app; sleep 1
     front_app "$TE"; sleep 1
     : >>"$OUT/app.err"; mark=$(wc -l <"$OUT/app.err")
@@ -349,7 +349,7 @@ if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
   unset PANEL_MODE PANEL_FOCUS
   stop_app; start_app
   front_app "$TE"; sleep 0.5; key ctrl+cmd+f; sleep 3
-  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面、可以直接打字搜尋（App 預設的 non-activating 面板，截圖 16-fullscreen-panel；四種做法比較：${fs_note}）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（${fs_note}）"; fi
+  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面、可以直接打字搜尋（App 預設的 NSPanel 面板，截圖 16-fullscreen-panel；四種做法比較：${fs_note}）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（${fs_note}）"; fi
 else shot 16-no-fullscreen; fail 16 "沒辦法把 TextEdit 切成全螢幕（AX 與 ⌃⌘F 都試過）"; fi
 
 # ---------- 隱私：#18 到 #22 ----------

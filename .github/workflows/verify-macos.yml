@@ -1,0 +1,69 @@
+# 在 GitHub 的 macOS 機器上做第一期驗收：建置 .app 與 .dmg、跑全部測試，
+# 再實際打開 App，用真的剪貼簿、真的鍵盤事件操作，查資料庫並截圖。
+# 結果在每次執行的 Summary，截圖與日誌在 artifact「verify-<機器>」。
+# 腳本：scripts/verify/verify-macos.sh（只給拋棄式 CI 機器用，會改系統權限資料庫）。
+name: verify-macos
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: 機器資訊
+        run: sw_vers; uname -m; sysctl -n machdep.cpu.brand_string; sysctl -n hw.memsize
+      - run: npm ci
+      - name: 前端型別檢查與單元測試
+        run: npm run check && npm test
+      - name: Rust 測試
+        run: cargo test --workspace
+      - name: 建置 App（npm run tauri build，含 .app 與 .dmg）
+        run: npm run tauri build
+      - name: 建置 pastes-cli
+        run: cargo build --release -p pastes-core --bin pastes-cli
+      - name: Python 測試
+        run: python3 -m unittest scripts/test_pastes_daily.py -v
+        env: { PASTES_CLI: target/release/pastes-cli }
+      - name: 效能：10 萬筆搜尋
+        run: mkdir -p verify-out && target/release/pastes-cli bench 100000 | tee verify-out/bench.txt
+      - name: 安裝 Ollama 與小模型（只在這台 CI 機器上）
+        run: |
+          brew install ollama
+          (ollama serve > verify-out/ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
+          ollama pull qwen2.5:0.5b
+      - name: 實際操作驗收
+        run: bash scripts/verify/verify-macos.sh target/release/bundle/macos/pastes.app verify-out
+      - name: 結果寫進 Summary
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.os }}：$(sw_vers -productVersion) $(uname -m)"
+            echo
+            echo "| # | 結果 | 說明 |"
+            echo "| --- | --- | --- |"
+            [ -f verify-out/results.tsv ] && awk -F'\t' '{gsub(/\|/,"／",$3); printf "| %s | %s | %s |\n", $1, $2, $3}' verify-out/results.tsv | sort -n -t'|' -k2
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-${{ matrix.os }}
+          path: verify-out/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.os == 'macos-15'
+        with:
+          name: pastes-dmg-${{ matrix.os }}
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: warn

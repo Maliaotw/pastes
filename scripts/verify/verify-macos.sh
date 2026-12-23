@@ -80,7 +80,15 @@ panel_wait() { # shown|hidden
   done
   return 1
 }
-open_panel() { key shift+cmd+v; panel_wait shown && sleep 0.35; }
+open_panel() {
+  key shift+cmd+v; panel_wait shown || return 1
+  sleep 0.8
+  if [ "$("$H" panel)" != shown ]; then
+    # 記下來：面板出現後不到一秒又被收起（失焦），前景是誰
+    log "注意：面板出現後又被收起（前景 $("$H" frontmost)，App 日誌：$(tail -3 "$OUT/app.err" | tr '\n' ' ')），再按一次"
+    key shift+cmd+v; panel_wait shown && sleep 0.5
+  fi
+}
 # 從指令列把別的 App 切到前景：macOS 14 起背景程式呼叫 activate 會被拒絕，改用 open（LaunchServices）
 front_app() { open -b "$1"; for _ in $(seq 1 20); do [ "$("$H" frontmost)" = "$1" ] && return 0; sleep 0.15; done; "$H" activate "$1"; sleep 0.3; [ "$("$H" frontmost)" = "$1" ]; }
 te_front() { open -a TextEdit "$OUT/work/target.rtfd"; for _ in $(seq 1 20); do [ "$("$H" frontmost)" = "$TE" ] && break; sleep 0.15; done; sleep 0.3; [ "$("$H" frontmost)" = "$TE" ]; }
@@ -364,7 +372,7 @@ printf 'password=abc12345' | pbcopy; pid_=$(wait_clip 'password=abc12345')
 [ -z "$pid_" ] && log "password 那筆沒記錄：前景 $("$H" frontmost)；最近三筆 $(sql "select id||':'||coalesce(text,'')||':'||coalesce(source_app,'') from clips order by last_seen desc limit 3" | tr '\n' ' ')"
 red=$(col "${pid_:-0}" redacted); msk=$(col "${pid_:-0}" masked)
 hits=$("$CLI" search abc12345 2>/dev/null | grep -c . )
-te_front; open_panel; sleep 0.5; shot 19-masked  # 遮蔽後的內容搜不到，剛複製的那筆會排第一個、已選取
+te_front; open_panel; key down; sleep 0.5; shot 19-masked  # 遮蔽後的內容搜不到；釘選的排最上面，剛複製的那筆在它下面
 "$H" ax-press "$BID" 顯示原文 2>>"$LOG"; sleep 0.6
 shown=$("$H" ax-find "$BID" abc12345 2>>"$LOG"); shot 19b-revealed
 key esc; key esc; panel_wait hidden

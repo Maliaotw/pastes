@@ -271,7 +271,7 @@ te_clear; open_panel; shot 09-panel; key down; key return; sleep 1.2
 t=$(te_text)
 if [ "$t" = 'scenario-one 倒數第二筆' ]; then pass 9 "⇧⌘V、↓、↵ 把第二新的一筆貼進 TextEdit 游標處"; else fail 9 "TextEdit 內容「${t}」"; fi
 
-te_front; lat=$("$H" latency 15 2>>"$LOG")
+te_front; lat=$(tmo 150 "$HBIN" latency 15 2>>"$LOG")
 stats=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{printf "中位數 %s ms，最快 %s，最慢 %s", a[int((NR+1)/2)], a[1], a[NR]}')
 med=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
 log "叫出面板延遲（ms）：$lat"

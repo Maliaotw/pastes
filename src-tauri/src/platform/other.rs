@@ -83,3 +83,6 @@ pub fn accessibility_trusted() -> bool {
 pub fn request_accessibility() {}
 
 pub const SELF_BUNDLE: &str = "tw.maliao.pastes";
+
+/// 只有 macOS 需要額外設定面板視窗。
+pub fn prepare_panel(_win: &tauri::WebviewWindow) {}

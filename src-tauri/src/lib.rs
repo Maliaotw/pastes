@@ -62,6 +62,9 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let handle = app.handle().clone();
+            if let Some(panel) = handle.get_webview_window(PANEL) {
+                platform::prepare_panel(&panel);
+            }
             let state = handle.state::<AppState>();
             let (settings, blob_dir) = {
                 let store = state.store();

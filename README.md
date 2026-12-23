@@ -234,6 +234,9 @@ launchctl unload ~/Library/LaunchAgents/local.pastes-daily.plist
 
 在 Mac 上照順序做。標準與我在雲端測過的項目見 [docs/phase2.md](docs/phase2.md)。升級前建議先備份 `~/.pastes/pastes.sqlite`：第二期會把資料庫升到版本 2，第一期的 App 打不開版本 2。
 
+**升級**
+- [ ] 用第一期留下的 `~/.pastes` 打開第二期：舊紀錄與釘選都還在；接著複製一段文字，面板馬上看得到（升級後還能正常記錄）。
+
 **首次引導**（要用全新的資料夾才看得到：`PASTES_HOME=/tmp/pastes-test npm run tauri dev`）
 - [ ] 第一次打開出現三步引導；權限那步按「打開系統設定」能跳到輔助使用；三步走完不超過 1 分鐘，之後不再出現。
 
@@ -293,6 +296,8 @@ cargo run --release -p pastes-core --bin pastes-cli -- bench 100000
 ```
 
 `pastes-cli` 也可以 `import`、`stats`、`add`、`days`（有紀錄的日子）、`export [日期] [--json] [--raw]`，加 `--home 資料夾` 指定資料位置。
+
+`scripts/verify/verify_linux.py` 在 Linux 虛擬螢幕上實際開 App、用 xclip 複製文字與圖片，檢查第二期審查修掉的問題沒有回來（需要 Xvfb、xclip、ImageMagick、tesseract），結果寫成一份 Markdown。
 
 在 Linux 上開發時，裝了 `tesseract`（加 `tesseract-ocr-chi-tra`）就會用它代替 Vision 辨識圖片文字，方便測整條流程；正式只支援 macOS 的 Vision。
 

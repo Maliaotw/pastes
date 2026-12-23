@@ -1,0 +1,82 @@
+/* 共用的顏色與字型。跟隨系統淺色、深色模式。文字對比都在 4.5:1 以上。 */
+:root {
+  color-scheme: light dark;
+  --font: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Helvetica Neue", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "JetBrains Mono", monospace;
+  --bg: #ffffff;
+  --bg-soft: #f8fafc;
+  --bg-muted: #f1f5f9;
+  --fg: #111827;
+  --fg-2: #374151;
+  --fg-3: #4b5563;
+  --border: #e5e7eb;
+  --border-strong: #cbd5e1;
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --accent-soft: #dbeafe;
+  --accent-text: #1d4ed8;
+  --warn-bg: #fff7ed;
+  --warn-border: #fdba74;
+  --warn-fg: #7c2d12;
+  --danger: #b91c1c;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --hit: #fde68a;
+  --focus: #2563eb;
+  --k-text: #e0e7ff; --k-text-fg: #3730a3;
+  --k-code: #dcfce7; --k-code-fg: #166534;
+  --k-link: #dbeafe; --k-link-fg: #1e40af;
+  --k-image: #fce7f3; --k-image-fg: #9d174d;
+  --k-file: #fef3c7; --k-file-fg: #92400e;
+  --k-color: #f3e8ff; --k-color-fg: #6b21a8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1f26;
+    --bg-soft: #22262e;
+    --bg-muted: #2a2f38;
+    --fg: #f3f4f6;
+    --fg-2: #d1d5db;
+    --fg-3: #b6bcc6;
+    --border: #353b45;
+    --border-strong: #4b5563;
+    --accent: #3b82f6;
+    --accent-soft: #1e3a5f;
+    --accent-text: #93c5fd;
+    --warn-bg: #3b2a17;
+    --warn-border: #9a5b1c;
+    --warn-fg: #fed7aa;
+    --danger: #fca5a5;
+    --danger-bg: #3b1f1f;
+    --danger-border: #7f1d1d;
+    --hit: #854d0e;
+    --focus: #60a5fa;
+    --k-text: #312e81; --k-text-fg: #e0e7ff;
+    --k-code: #14532d; --k-code-fg: #dcfce7;
+    --k-link: #1e3a8a; --k-link-fg: #dbeafe;
+    --k-image: #831843; --k-image-fg: #fce7f3;
+    --k-file: #78350f; --k-file-fg: #fef3c7;
+    --k-color: #581c87; --k-color-fg: #f3e8ff;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 14px; -webkit-font-smoothing: antialiased; }
+#app { height: 100%; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.btn { border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg); border-radius: 8px; padding: 6px 12px; min-height: 32px; font-size: 13px; }
+.btn:hover { background: var(--bg-muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.05); }
+.btn.danger { color: var(--danger); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.badge { flex: none; width: 26px; height: 26px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+.badge.text { background: var(--k-text); color: var(--k-text-fg); }
+.badge.code { background: var(--k-code); color: var(--k-code-fg); }
+.badge.link { background: var(--k-link); color: var(--k-link-fg); }
+.badge.image { background: var(--k-image); color: var(--k-image-fg); }
+.badge.file { background: var(--k-file); color: var(--k-file-fg); }
+.badge.color { background: var(--k-color); color: var(--k-color-fg); }
+mark { background: var(--hit); color: inherit; border-radius: 2px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

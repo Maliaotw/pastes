@@ -118,6 +118,8 @@ mod tests {
         let s2 = import_dir(&mut store, old.path(), &[], 1 << 20).unwrap();
         assert_eq!(s2.new_clips, 0);
         assert_eq!(s2.already, 3);
+        // 匯入的舊資料不會被保留天數清掉
+        assert_eq!(store.purge(90, crate::store::now_ms()).unwrap(), 0);
         let all = store.search(&crate::store::SearchOpts { limit: 50, ..Default::default() }).unwrap();
         assert_eq!(all.len(), 2);
         let git = all.iter().find(|c| c.title == "git status").unwrap();

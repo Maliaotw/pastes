@@ -1,0 +1,181 @@
+// 瀏覽器示範模式用的假資料與假後端（只在 npm run dev 直接開網頁時使用）。
+import type { Clip, Kind, Settings, Status, SummaryInfo } from "./types";
+
+const now = Date.now();
+const min = 60_000;
+const svg = (w: number, h: number) =>
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 320 200"><rect width="320" height="200" fill="#1f2430"/><rect x="16" y="16" width="200" height="12" rx="3" fill="#374151"/><rect x="16" y="40" width="260" height="12" rx="3" fill="#374151"/><rect x="16" y="70" width="230" height="26" rx="4" fill="#7f1d1d"/><text x="26" y="88" font-family="monospace" font-size="12" fill="#fecaca">ValidationError: field required</text></svg>`,
+  );
+
+function clip(id: number, kind: Kind, text: string, app: string, ago: number, extra: Partial<Clip> = {}): Clip {
+  return {
+    id,
+    kind,
+    title: text.split("\n")[0].slice(0, 60),
+    body: text,
+    body_truncated: false,
+    char_count: text.length,
+    redacted: false,
+    redact_label: null,
+    source_app: app,
+    source_bundle: null,
+    first_seen: now - ago * min,
+    last_seen: now - ago * min,
+    copy_count: 1,
+    pinned: false,
+    pin_slot: null,
+    image: null,
+    files: [],
+    has_rich: false,
+    ...extra,
+  };
+}
+
+let clips: Clip[] = [
+  clip(10, "code", "docker compose -f docker-compose.dev.yml up -d", "iTerm2", 1500, { pinned: true, pin_slot: 1 }),
+  clip(11, "text", "收到，我這邊確認後再回覆你。", "LINE", 1600, { pinned: true, pin_slot: 2 }),
+  clip(1, "code", "kubectl -n demo rollout restart deploy/web", "iTerm2", 3, { copy_count: 4 }),
+  clip(2, "text", "明天 10 點跟 PM 對報表的匯出欄位", "Slack", 12, { has_rich: true }),
+  clip(3, "image", "", "截圖", 25, { image: { path: svg(1440, 900), thumb: svg(256, 160), width: 1440, height: 900, bytes: 312_000 } }),
+  clip(4, "link", "https://htmx.org/attributes/hx-swap/", "Chrome", 40),
+  clip(5, "code", "SELECT order_id, status, updated_at\nFROM demo_order\nWHERE created_at >= '2026-12-16'\nORDER BY updated_at DESC;", "DataGrip", 70),
+  clip(6, "text", "OPENAI_API_KEY=[已遮蔽]", "VS Code", 80, { redacted: true, redact_label: "API key" }),
+  clip(7, "file", "/Users/demo/Downloads/report-1222.xlsx", "Finder", 130, { title: "report-1222.xlsx", files: ["/Users/demo/Downloads/report-1222.xlsx"] }),
+  clip(8, "code", "def build_digest(items):\n    return '\\n'.join(i.text for i in items)", "VS Code", 200),
+  clip(9, "color", "#2563EB", "Figma", 260),
+  clip(12, "link", "https://v2.tauri.app/plugin/global-shortcut/", "Chrome", 1700),
+];
+
+let status: Status = {
+  recording: true,
+  paused_until: null,
+  paused_forever: false,
+  ignore_next: false,
+  accessibility: true,
+  hotkey: "Shift+CommandOrControl+V",
+  today: 9,
+  total: clips.length,
+  db_path: "~/.pastes/pastes.sqlite",
+  blob_dir: "~/.pastes/blobs",
+  db_bytes: 1_234_567,
+  blob_bytes: 4_567_890,
+  platform: "browser",
+  last_note: null,
+};
+
+let settings: Settings = {
+  hotkey: "Shift+CommandOrControl+V",
+  retention_days: 90,
+  excluded_apps: ["com.1password", "com.bitwarden.desktop", "com.apple.keychainaccess", "com.apple.Passwords"],
+  max_image_mb: 20,
+  summary_auto: true,
+  summary_time: "23:50",
+  summary_model: "qwen2.5:7b",
+  summary_out_dir: "",
+  python_path: "",
+  panel_limit: 200,
+};
+
+const listeners = new Map<string, Set<(p: unknown) => void>>();
+function emit(event: string, payload: unknown) {
+  listeners.get(event)?.forEach((cb) => cb(payload));
+}
+export function on(event: string, cb: (p: unknown) => void): () => void {
+  if (!listeners.has(event)) listeners.set(event, new Set());
+  listeners.get(event)!.add(cb);
+  return () => listeners.get(event)?.delete(cb);
+}
+
+const SUMMARY_MD = `# 2026-12-23 剪貼簿日報
+
+> 42 筆文字、3 張圖片，遮蔽敏感字串 1 處。模型：qwen2.5:7b
+
+## 今天做了什麼
+- 重啟 demo 環境的 web 服務並確認部署狀態 [#1]
+- 查 12/16 之後的訂單狀態，匯出報表給 PM [#5][#7][#2]
+- 處理表單送出時的必填欄位錯誤 [#3]
+- 查 htmx 的 hx-swap 用法 [#4]
+
+## 重要片段
+- 訂單狀態查詢 SQL [#5]
+
+## 待辦或未完成
+- 明天 10 點跟 PM 對報表的匯出欄位 [#2]
+`;
+
+export async function handle(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  switch (cmd) {
+    case "search": {
+      const q = String(args.query ?? "").toLowerCase().trim();
+      const kind = args.kind as Kind | null;
+      return clips
+        .filter((c) => !kind || c.kind === kind)
+        .filter((c) => !q || q.split(/\s+/).every((t) => (c.body + " " + c.title + " " + (c.source_app ?? "")).toLowerCase().includes(t)))
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.pinned ? (a.pin_slot ?? 0) - (b.pin_slot ?? 0) : b.last_seen - a.last_seen));
+    }
+    case "get_clip":
+      return clips.find((c) => c.id === args.id) ?? null;
+    case "reveal":
+      return "OPENAI_API_KEY=sk-proj-示範用假值";
+    case "paste":
+    case "paste_slot":
+      if (args.mode === "copy") return { pasted: false, copied: true, message: "已複製" };
+      return status.accessibility
+        ? { pasted: true, copied: true, message: "已貼上（示範）" }
+        : { pasted: false, copied: true, message: "已複製，按 ⌘V 貼上。給輔助使用權限後可直接貼上。" };
+    case "set_pinned": {
+      const c = clips.find((x) => x.id === args.id);
+      if (c) c.pinned = Boolean(args.pinned);
+      let slot = 1;
+      clips.filter((x) => x.pinned).forEach((x) => (x.pin_slot = slot <= 9 ? slot++ : null));
+      clips.filter((x) => !x.pinned).forEach((x) => (x.pin_slot = null));
+      emit("clips-changed", args.id);
+      return null;
+    }
+    case "delete_clip":
+      clips = clips.filter((c) => c.id !== args.id);
+      emit("clips-changed", args.id);
+      return null;
+    case "delete_recent":
+      return 0;
+    case "status":
+      return status;
+    case "set_pause": {
+      const m = Number(args.minutes);
+      status = { ...status, recording: m === 0, paused_until: m === 0 ? null : m < 0 ? Number.MAX_SAFE_INTEGER : Date.now() + m * min, paused_forever: m === -1 };
+      emit("status-changed", null);
+      return null;
+    }
+    case "ignore_next":
+      status = { ...status, ignore_next: true };
+      return null;
+    case "get_settings":
+      return settings;
+    case "save_settings":
+      settings = args.settings as Settings;
+      return settings;
+    case "import_legacy":
+      return { days: 12, files: 340, new_clips: 301, merged: 39, skipped: 2, already: 0, errors: [] };
+    case "summary_get": {
+      const date = String(args.date);
+      const today = new Date().toISOString().slice(0, 10);
+      const info: SummaryInfo = {
+        date,
+        markdown: date === today ? SUMMARY_MD : null,
+        path: `~/Documents/pastes-daily/${date}.md`,
+        row: date === today ? { date, model: "qwen2.5:7b", path: null, created_at: Date.now() - 3 * 3600_000, clip_count: 42, status: "ok", message: null } : null,
+        running: false,
+        clip_count: date === today ? 42 : 0,
+        hourly: [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 5, 4, 3, 9, 12, 6, 3, 1, 0, 0, 0, 0, 0, 0],
+        auto: true,
+        time: "23:50",
+        model: "qwen2.5:7b",
+      };
+      return info;
+    }
+    default:
+      return null;
+  }
+}

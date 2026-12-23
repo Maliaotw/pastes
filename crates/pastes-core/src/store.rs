@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS clips (
     pin_sort      REAL,
     redacted      INTEGER NOT NULL DEFAULT 0,
     bytes         INTEGER NOT NULL DEFAULT 0,
+    -- 匯入的舊資料：不受保留天數限制，否則幾年前的紀錄一匯入就被清掉
+    keep          INTEGER NOT NULL DEFAULT 0,
     UNIQUE(kind, hash)
 );
 CREATE INDEX IF NOT EXISTS clips_last_seen ON clips(last_seen DESC);
@@ -324,9 +326,9 @@ impl Store {
 
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO clips(kind, text, masked, redact_label, hash, source_app, source_bundle, first_seen, last_seen, redacted, bytes)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
-            params![kind.as_str(), stored_text, masked, redact_label, hash, app_name, cap.source.bundle_id, at, redacted, bytes as i64],
+            "INSERT INTO clips(kind, text, masked, redact_label, hash, source_app, source_bundle, first_seen, last_seen, redacted, bytes, keep)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11)",
+            params![kind.as_str(), stored_text, masked, redact_label, hash, app_name, cap.source.bundle_id, at, redacted, bytes as i64, skip_same_event],
         )?;
         let id = tx.last_insert_rowid();
         for (format, path, w, h, b) in &blob_rows {
@@ -437,14 +439,14 @@ impl Store {
         self.delete_where("c.pinned = 0 AND c.last_seen >= ?1", &[&cutoff])
     }
 
-    /// 刪除超過保留天數的紀錄；釘選的不刪。回傳刪除筆數。
+    /// 刪除超過保留天數的紀錄；釘選的與匯入的舊資料不刪。回傳刪除筆數。
     pub fn purge(&mut self, retention_days: u32, now: i64) -> Result<usize> {
         if retention_days == 0 {
             return Ok(0);
         }
         let cutoff = now - retention_days as i64 * 86_400_000;
-        let n = self.delete_where("c.pinned = 0 AND c.last_seen < ?1", &[&cutoff])?;
-        self.conn.execute("DELETE FROM copy_events WHERE at < ?1", [cutoff])?;
+        let n = self.delete_where("c.pinned = 0 AND c.keep = 0 AND c.last_seen < ?1", &[&cutoff])?;
+        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0)", [cutoff])?;
         Ok(n)
     }
 

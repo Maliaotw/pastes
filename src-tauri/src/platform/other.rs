@@ -86,3 +86,7 @@ pub const SELF_BUNDLE: &str = "tw.maliao.pastes";
 
 /// 只有 macOS 需要額外設定面板視窗。
 pub fn prepare_panel(_win: &tauri::WebviewWindow) {}
+
+pub fn panel_state(_win: &tauri::WebviewWindow) -> String {
+    String::new()
+}

@@ -95,6 +95,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == PANEL => {
+                if std::env::var_os("PASTES_DEBUG_PANEL").is_some() {
+                    eprintln!("[pastes] 面板失去焦點，收起");
+                }
                 let _ = window.hide();
             }
             WindowEvent::CloseRequested { api, .. } => {
@@ -132,6 +135,15 @@ pub fn toggle_panel(app: &AppHandle) {
     center_on_cursor_monitor(&panel);
     let _ = panel.show();
     let _ = panel.set_focus();
+    if std::env::var_os("PASTES_DEBUG_PANEL").is_some() {
+        eprintln!("[pastes] 面板顯示後：{}", platform::panel_state(&panel));
+        let p2 = panel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let p3 = p2.clone();
+            let _ = p2.run_on_main_thread(move || eprintln!("[pastes] 面板 400ms 後：{}", platform::panel_state(&p3)));
+        });
+    }
     let _ = app.emit_to(PANEL, "panel-shown", ());
 }
 

@@ -191,6 +191,25 @@ pub fn prepare_panel(win: &tauri::WebviewWindow) {
 
 const K_CG_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;
 
+/// 診斷用：面板視窗目前的狀態（看得到嗎、在目前的 Space 嗎、是不是 key window、層級）。
+pub fn panel_state(win: &tauri::WebviewWindow) -> String {
+    let Ok(ptr) = win.ns_window() else { return "沒有 NSWindow".into() };
+    if ptr.is_null() {
+        return "沒有 NSWindow".into();
+    }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    unsafe {
+        format!(
+            "visible={} onActiveSpace={} key={} level={} behavior={:#x}",
+            ns.isVisible(),
+            ns.isOnActiveSpace(),
+            ns.isKeyWindow(),
+            ns.level(),
+            ns.collectionBehavior().0
+        )
+    }
+}
+
 // ---------- CoreGraphics / Accessibility FFI ----------
 
 #[link(name = "CoreGraphics", kind = "framework")]

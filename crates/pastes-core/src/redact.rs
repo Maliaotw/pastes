@@ -71,7 +71,7 @@ pub fn luhn_ok(digits: &str) -> bool {
         total += d;
         alt = !alt;
     }
-    total % 10 == 0
+    total.is_multiple_of(10)
 }
 
 pub fn redact(input: &str) -> Redacted {

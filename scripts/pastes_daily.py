@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""pastes-daily：每晚讀 Maccy 的剪貼簿紀錄，封存到 ~/.pastes，再用本機 Ollama 寫當日總結。
+"""pastes-daily：每晚讀剪貼簿紀錄，用本機 Ollama 寫當日總結。
+
+資料來源二選一：
+  --source pastes  新版 pastes App 的資料庫 ~/.pastes/pastes.sqlite（預設，有這個檔案時）
+  --source maccy   Maccy 的資料庫（沿用第一版的做法）
 
 只用 Python 標準庫，不需要 pip 安裝任何套件。
 用法：
     python3 pastes_daily.py                 # 總結今天（凌晨 6 點前執行則總結昨天）
     python3 pastes_daily.py --date 2026-12-22
     python3 pastes_daily.py --dry-run       # 只印出要送給模型的內容，不呼叫模型
+
+pastes App 的「重新產生」和每晚排程也是呼叫這支腳本（加上 --status-json）。
 """
 from __future__ import annotations
 
@@ -27,7 +33,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HOME = Path.home()
-DEFAULT_DB = HOME / "Library/Containers/org.p0deje.Maccy/Data/Library/Application Support/Maccy/Storage.sqlite"
+MACCY_DB = HOME / "Library/Containers/org.p0deje.Maccy/Data/Library/Application Support/Maccy/Storage.sqlite"
+PASTES_HOME = Path(os.environ.get("PASTES_HOME") or HOME / ".pastes")
+PASTES_DB = PASTES_HOME / "pastes.sqlite"
 DEFAULT_ARCHIVE = HOME / ".pastes"
 DEFAULT_OUT = HOME / "Documents/pastes-daily"
 DEFAULT_MODEL = "qwen2.5:7b"
@@ -43,19 +51,34 @@ FILE_TYPES = ("public.file-url", "NSFilenamesPboardType")
 # 這些 App 複製的內容一律不封存、不送模型
 SKIP_APPS = ("1password", "bitwarden", "keychain", "passwords", "lastpass", "keepass", "enpass", "dashlane")
 
-# 敏感字串：命中就換成 [已遮蔽]
-SECRET_PATTERNS = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
-    re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{16,}"),          # OpenAI / Anthropic / Stripe 類 key
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),                # GitHub token
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                        # AWS access key
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),             # Slack token
-    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
-    re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+"),
-    re.compile(r"\b[A-Fa-f0-9]{40,}\b"),                        # 長 hex（token、hash）
+# 敏感字串：命中就換成 [已遮蔽]。和 App 共用 rules/secret_patterns.json；找不到檔案時用下面這份（內容相同）。
+_BUILTIN_PATTERNS = [
+    r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+    r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{16,}",                       # OpenAI / Anthropic / Stripe 類 key
+    r"\bgh[pousr]_[A-Za-z0-9]{20,}",                             # GitHub token
+    r"\bgithub_pat_[A-Za-z0-9_]{20,}",
+    r"\bAKIA[0-9A-Z]{16}\b",                                     # AWS access key
+    r"\bxox[abprs]-[A-Za-z0-9\-]{10,}",                          # Slack token
+    r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # JWT
+    r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+",
+    r"\b[A-Fa-f0-9]{40,}\b",                                     # 長 hex（token、hash）
 ]
-CARD_RE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+_BUILTIN_CARD = r"\b(?:\d[ -]?){13,19}\b"
+
+
+def _load_rules() -> tuple[list[re.Pattern], re.Pattern]:
+    here = Path(__file__).resolve().parent
+    for cand in (here / "secret_patterns.json", here.parent / "rules" / "secret_patterns.json"):
+        if cand.exists():
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                return [re.compile(p["pattern"]) for p in data["patterns"]], re.compile(data["card_pattern"])
+            except (ValueError, KeyError, re.error) as exc:
+                print(f"警告：{cand} 讀取失敗（{exc}），改用內建規則", file=sys.stderr)
+    return [re.compile(p) for p in _BUILTIN_PATTERNS], re.compile(_BUILTIN_CARD)
+
+
+SECRET_PATTERNS, CARD_RE = _load_rules()
 
 
 def luhn_ok(digits: str) -> bool:
@@ -91,7 +114,7 @@ def redact(text: str) -> tuple[str, int]:
 
 @dataclass
 class Item:
-    pk: int
+    pk: int  # pastes 來源時是 clips.id，日報用 [#pk] 引用
     when: dt.datetime
     app: str
     title: str
@@ -113,7 +136,7 @@ def pick(cols: set[str], *names: str) -> str | None:
 
 def open_db(path: Path) -> sqlite3.Connection:
     if not path.exists():
-        sys.exit(f"找不到 Maccy 資料庫：{path}\n請確認已安裝 Maccy 並至少複製過一次東西，或用 --db 指定路徑。")
+        fail(f"找不到資料庫：{path}\n請確認 App 已安裝並至少複製過一次東西，或用 --db 指定路徑。")
     # 先複製一份再讀（含 WAL），避免和正在執行的 Maccy 搶鎖
     tmp = Path(tempfile.mkdtemp(prefix="pastes-daily-"))
     atexit.register(shutil.rmtree, tmp, True)
@@ -129,7 +152,7 @@ def load_items(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -
     icols = columns(conn, "ZHISTORYITEM")
     ccols = columns(conn, "ZHISTORYITEMCONTENT")
     if not icols or not ccols:
-        sys.exit("資料庫裡沒有 ZHISTORYITEM / ZHISTORYITEMCONTENT，Maccy 的資料格式可能改了。")
+        fail("資料庫裡沒有 ZHISTORYITEM / ZHISTORYITEMCONTENT，Maccy 的資料格式可能改了。")
 
     t_col = pick(icols, "ZLASTCOPIEDAT", "ZFIRSTCOPIEDAT")
     app_col = pick(icols, "ZAPPLICATION")
@@ -139,7 +162,7 @@ def load_items(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -
     val_col = pick(ccols, "ZVALUE")
     missing = [n for n, c in (("時間", t_col), ("內容關聯", fk_col), ("類型", type_col), ("值", val_col)) if not c]
     if missing:
-        sys.exit(f"Maccy 資料表缺少欄位：{', '.join(missing)}。現有欄位：{sorted(icols)} / {sorted(ccols)}")
+        fail(f"Maccy 資料表缺少欄位：{', '.join(missing)}。現有欄位：{sorted(icols)} / {sorted(ccols)}")
 
     s = (start - CORE_DATA_EPOCH).total_seconds()
     e = (end - CORE_DATA_EPOCH).total_seconds()
@@ -172,6 +195,47 @@ def load_items(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -
     return list(items.values())
 
 
+def open_pastes_db(path: Path) -> sqlite3.Connection:
+    if not path.exists():
+        fail(f"找不到 pastes 資料庫：{path}\n請確認 pastes App 已經啟動過，或用 --db 指定路徑。")
+    return open_db(path)
+
+
+def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -> list[Item]:
+    """讀新版 pastes 的資料庫：當天每一次複製都記在 copy_events，同一筆內容只算一次，時間取當天第一次。"""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"clips", "copy_events", "blobs"} <= tables:
+        fail(f"這不是 pastes 的資料庫（缺少資料表），現有：{sorted(tables)}")
+    s_ms = int(start.timestamp() * 1000)
+    e_ms = int(end.timestamp() * 1000)
+    q = """SELECT c.id, MIN(e.at), COALESCE(c.source_app, c.source_bundle, ''), c.kind, c.text,
+                  COUNT(e.id), GROUP_CONCAT(DISTINCT e.source_app)
+           FROM copy_events e JOIN clips c ON c.id = e.clip_id
+           WHERE e.at >= ? AND e.at < ?
+           GROUP BY c.id ORDER BY MIN(e.at)"""
+    items: list[Item] = []
+    for cid, at, app, kind, text, n, event_apps in conn.execute(q, (s_ms, e_ms)):
+        when = dt.datetime.fromtimestamp(at / 1000).astimezone()
+        # 從歷史貼回的事件，來源標成 pastes 貼上
+        if event_apps and event_apps == "pastes 貼上":
+            app = "從 pastes 歷史貼上"
+        it = Item(pk=cid, when=when, app=app or "", title="")
+        if kind == "file":
+            it.files = [line for line in (text or "").splitlines() if line]
+        elif kind == "image":
+            row = conn.execute(
+                "SELECT path FROM blobs WHERE clip_id = ? AND format IN ('public.png', 'thumb') "
+                "ORDER BY CASE format WHEN 'public.png' THEN 0 ELSE 1 END LIMIT 1", (cid,)).fetchone()
+            if row and Path(row[0]).exists():
+                it.images.append(("png", Path(row[0]).read_bytes()))
+            else:
+                it.images.append(("png", b""))
+        else:
+            it.text = text
+        items.append(it)
+    return items
+
+
 def skipped(item: Item) -> bool:
     app = item.app.lower()
     return any(s in app for s in SKIP_APPS)
@@ -189,14 +253,21 @@ def archive(items: list[Item], root: Path, day: dt.date) -> Path:
     return folder
 
 
-def app_name(bundle: str) -> str:
-    return bundle.rsplit(".", 1)[-1] if bundle else "未知"
+def app_name(app: str) -> str:
+    # Maccy 存的是 bundle id（com.googlecode.iterm2 → iterm2）；pastes 存的是 App 名稱（可能含空白），原樣使用
+    if not app:
+        return "未知"
+    if " " not in app and app.count(".") >= 2:
+        return app.rsplit(".", 1)[-1]
+    return app
 
 
-def build_digest(items: list[Item], max_chars_per_item: int) -> tuple[str, int]:
+def build_digest(items: list[Item], max_chars_per_item: int, cite: bool = False) -> tuple[str, int]:
     lines, redacted = [], 0
     for it in items:
         head = f"[{it.when.strftime('%H:%M')}] ({app_name(it.app)})"
+        if cite:
+            head = f"[#{it.pk}] " + head
         if it.text:
             body, n = redact(it.text.strip())
             redacted += n
@@ -220,6 +291,20 @@ SYSTEM_PROMPT = """你是使用者的工作日誌助理。下面是使用者今�
 （從內容推測的未完成事項，沒有就寫「無」）
 不要捏造剪貼簿裡沒有的事；推測的內容標【推測】。"""
 
+CITE_RULE = """
+每一筆剪貼簿內容前面有編號，例如 [#1842]。「今天做了什麼」與「重要片段」的每一點最後，
+請附上它根據的編號，原樣寫出，例如：查訂單狀態並匯出報表 [#1842][#1850]。不要自己編號碼。"""
+
+
+STATUS_JSON = False
+
+
+def fail(msg: str) -> None:
+    """結束並回報錯誤。--status-json 時多印一行 JSON 給 App 讀。"""
+    if STATUS_JSON:
+        print(json.dumps({"status": "error", "message": msg}, ensure_ascii=False))
+    sys.exit(msg)
+
 
 def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None = None, timeout: int = 600) -> str:
     msg = {"role": "user", "content": prompt}
@@ -236,8 +321,11 @@ def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None =
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())["message"]["content"].strip()
-    except urllib.error.URLError as exc:
-        sys.exit(f"連不到 Ollama（{OLLAMA_URL}）：{exc}\n請確認 Ollama 已啟動，並已執行 `ollama pull {model}`。")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        fail(f"Ollama 回應錯誤 {exc.code}：{detail}\n如果是找不到模型，請執行 `ollama pull {model}`。")
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        fail(f"連不到 Ollama（{OLLAMA_URL}）：{exc}\n請確認 Ollama 已啟動（ollama serve），並已執行 `ollama pull {model}`。")
 
 
 def chunks(text: str, size: int) -> list[str]:
@@ -253,17 +341,19 @@ def chunks(text: str, size: int) -> list[str]:
     return out
 
 
-def summarize(digest: str, model: str, chunk_chars: int) -> str:
+def summarize(digest: str, model: str, chunk_chars: int, cite: bool = False) -> str:
+    system = SYSTEM_PROMPT + (CITE_RULE if cite else "")
     parts = chunks(digest, chunk_chars)
     if len(parts) == 1:
-        return ollama_chat(model, parts[0], SYSTEM_PROMPT)
+        return ollama_chat(model, parts[0], system)
     # 內容太長：先分段摘要，再合併
     partials = []
     for i, part in enumerate(parts, 1):
         partials.append(ollama_chat(model, part,
-                                    f"以下是使用者今天剪貼簿的第 {i}/{len(parts)} 段。用繁體中文條列重點（10 點以內），不要捏造。"))
+                                    f"以下是使用者今天剪貼簿的第 {i}/{len(parts)} 段。用繁體中文條列重點（10 點以內），不要捏造。"
+                                    + ("每點最後保留原本的 [#編號]。" if cite else "")))
     merged = "\n\n".join(f"### 第 {i} 段重點\n{p}" for i, p in enumerate(partials, 1))
-    return ollama_chat(model, merged, SYSTEM_PROMPT + "\n（輸入是分段重點，請合併成一份。）")
+    return ollama_chat(model, merged, system + "\n（輸入是分段重點，請合併成一份，保留 [#編號]。）")
 
 
 def describe_images(items: list[Item], model: str, limit: int) -> list[str]:
@@ -272,6 +362,8 @@ def describe_images(items: list[Item], model: str, limit: int) -> list[str]:
     sips = shutil.which("sips")
     for it in items:
         for ext, data in it.images:
+            if not data:
+                continue
             if len(notes) >= limit:
                 return notes
             with tempfile.TemporaryDirectory() as td:
@@ -284,14 +376,18 @@ def describe_images(items: list[Item], model: str, limit: int) -> list[str]:
                 img = (out if out.exists() else src).read_bytes()
             desc = ollama_chat(model, "用一句繁體中文描述這張截圖的內容（是什麼畫面、在做什麼）。", "你是看圖助理。",
                                images=[base64.b64encode(img).decode()], timeout=300)
-            notes.append(f"[{it.when.strftime('%H:%M')}] ({app_name(it.app)}) 圖片內容：{desc}")
+            notes.append(f"[#{it.pk}] [{it.when.strftime('%H:%M')}] ({app_name(it.app)}) 圖片內容：{desc}")
     return notes
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="讀 Maccy 剪貼簿紀錄，用本機 Ollama 寫每日總結")
+    global STATUS_JSON
+    default_source = "pastes" if PASTES_DB.exists() or not MACCY_DB.exists() else "maccy"
+    ap = argparse.ArgumentParser(description="讀剪貼簿紀錄（pastes 或 Maccy），用本機 Ollama 寫每日總結")
+    ap.add_argument("--source", choices=["pastes", "maccy"], default=os.environ.get("PASTES_DAILY_SOURCE", default_source),
+                    help=f"資料來源；預設 {default_source}")
     ap.add_argument("--date", help="要總結的日期 YYYY-MM-DD；預設今天，凌晨 6 點前執行則預設昨天")
-    ap.add_argument("--db", type=Path, default=DEFAULT_DB, help="Maccy 的 Storage.sqlite 路徑")
+    ap.add_argument("--db", type=Path, help="資料庫路徑；預設依來源是 ~/.pastes/pastes.sqlite 或 Maccy 的 Storage.sqlite")
     ap.add_argument("--archive-dir", type=Path, default=Path(os.environ.get("PASTES_ARCHIVE", DEFAULT_ARCHIVE)))
     ap.add_argument("--out-dir", type=Path, default=Path(os.environ.get("PASTES_DAILY_OUT", DEFAULT_OUT)))
     ap.add_argument("--model", default=os.environ.get("PASTES_DAILY_MODEL", DEFAULT_MODEL))
@@ -300,12 +396,18 @@ def main() -> None:
     ap.add_argument("--max-images", type=int, default=10, help="最多描述幾張圖片")
     ap.add_argument("--max-chars-per-item", type=int, default=1500)
     ap.add_argument("--chunk-chars", type=int, default=12000)
-    ap.add_argument("--no-archive", action="store_true", help="不把當日內容封存到 ~/.pastes")
+    ap.add_argument("--archive", action="store_true", help="把當日原文封存到 ~/.pastes/YYYYMMDD/（maccy 來源預設會封存）")
+    ap.add_argument("--no-archive", action="store_true", help="不封存")
     ap.add_argument("--dry-run", action="store_true", help="只印出要送給模型的內容")
+    ap.add_argument("--status-json", action="store_true", help="最後印一行 JSON 結果（給 pastes App 用）")
     args = ap.parse_args()
+    STATUS_JSON = args.status_json
 
     if args.date:
-        day = dt.date.fromisoformat(args.date)
+        try:
+            day = dt.date.fromisoformat(args.date)
+        except ValueError:
+            fail(f"日期格式不對：{args.date}（要 YYYY-MM-DD）")
     else:
         now = dt.datetime.now()
         # Mac 睡著錯過排程、過了午夜才補跑時，總結的是前一天
@@ -314,16 +416,23 @@ def main() -> None:
     start = dt.datetime.combine(day, dt.time.min, tzinfo=tz)
     end = start + dt.timedelta(days=1)
 
-    conn = open_db(args.db)
-    items = [it for it in load_items(conn, start, end) if not skipped(it)]
+    cite = args.source == "pastes"
+    if args.source == "pastes":
+        conn = open_pastes_db(args.db or PASTES_DB)
+        items = [it for it in load_items_pastes(conn, start, end) if not skipped(it)]
+    else:
+        conn = open_db(args.db or MACCY_DB)
+        items = [it for it in load_items(conn, start, end) if not skipped(it)]
     conn.close()
 
-    if not args.no_archive and not args.dry_run:
+    # 新版 pastes 自己有資料庫和保留天數，預設不再另外封存原文（封存檔不會被自動清理，也不遮蔽）
+    do_archive = (args.archive or args.source == "maccy") and not args.no_archive
+    if do_archive and not args.dry_run:
         folder = archive(items, args.archive_dir, day)
         print(f"已封存 {len(items)} 筆到 {folder}")
 
-    digest, redacted = build_digest(items, args.max_chars_per_item)
-    n_text = sum(1 for it in items if it.text)
+    digest, redacted = build_digest(items, args.max_chars_per_item, cite=cite)
+    n_text = sum(1 for it in items if it.text or it.files)
     n_img = sum(len(it.images) for it in items)
 
     if args.vision_model and n_img and not args.dry_run:
@@ -333,13 +442,13 @@ def main() -> None:
 
     if args.dry_run:
         print(f"# {day}：{n_text} 筆文字、{n_img} 張圖片、遮蔽 {redacted} 處\n")
-        print(digest or "（今天沒有剪貼簿紀錄）")
+        print(digest or "（這天沒有剪貼簿紀錄）")
         return
 
     if not items:
-        summary = "今天沒有剪貼簿紀錄。"
+        summary = "這天沒有剪貼簿紀錄。"
     else:
-        summary = summarize(digest, args.model, args.chunk_chars)
+        summary = summarize(digest, args.model, args.chunk_chars, cite=cite)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     out = args.out_dir / f"{day.isoformat()}.md"
@@ -348,6 +457,9 @@ def main() -> None:
               f"{'、' + args.vision_model if args.vision_model else ''}\n\n")
     out.write_text(header + summary + "\n", encoding="utf-8")
     print(f"已寫入 {out}")
+    if STATUS_JSON:
+        print(json.dumps({"status": "ok" if items else "empty", "path": str(out), "clip_count": len(items),
+                          "model": args.model, "message": None}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

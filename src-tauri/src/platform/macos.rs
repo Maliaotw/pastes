@@ -47,6 +47,11 @@ pub fn read_capture() -> Capture {
     }
     let has = |t: &str| cap.types.iter().any(|x| x == t);
 
+    // 密碼管理器標成機密的內容：連讀都不讀，直接交給隱私判斷略過
+    if cap.types.iter().any(|t| pastes_core::privacy::CONCEALED_TYPES.iter().any(|c| c.eq_ignore_ascii_case(t))) {
+        return cap;
+    }
+
     // 自己寫進去的就不再記一次（貼上時已經更新過時間）
     if has(T_SOURCE) {
         if let Some(src) = unsafe { pb.stringForType(&ns(T_SOURCE)) } {

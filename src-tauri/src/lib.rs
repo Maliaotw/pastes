@@ -48,6 +48,7 @@ pub fn run() {
             commands::ignore_next,
             commands::hide_panel,
             commands::open_main,
+            commands::take_page,
             commands::request_accessibility,
             commands::get_settings,
             commands::save_settings,
@@ -223,7 +224,7 @@ fn start_housekeeping(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ticks = 0u64;
         loop {
-            if ticks % 120 == 0 {
+            if ticks.is_multiple_of(120) {
                 let state = app.state::<AppState>();
                 let mut store = state.store();
                 let days = store.settings().map(|s| s.retention_days).unwrap_or(90);

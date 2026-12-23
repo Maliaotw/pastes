@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
+/// blobs 表的一列：格式、路徑、寬、高、位元組數。
+type BlobRow = (String, PathBuf, Option<u32>, Option<u32>, i64);
+
 pub struct Store {
     conn: Connection,
     root: PathBuf,
@@ -280,7 +283,7 @@ impl Store {
 
         // 新的一筆：先處理圖片（可能失敗），再寫資料庫
         let mut note = None;
-        let mut blob_rows: Vec<(String, PathBuf, Option<u32>, Option<u32>, i64)> = Vec::new();
+        let mut blob_rows: Vec<BlobRow> = Vec::new();
         let short = &hash[..20];
         if kind == Kind::Image {
             let img = cap.image.as_ref().unwrap();
@@ -343,13 +346,7 @@ impl Store {
         Ok(RecordResult { id, is_new: true, kind, note })
     }
 
-    #[allow(clippy::type_complexity)]
-    fn store_image(
-        &self,
-        short: &str,
-        img: &crate::model::ImageData,
-        max_bytes: usize,
-    ) -> Result<(Vec<(String, PathBuf, Option<u32>, Option<u32>, i64)>, Option<String>)> {
+    fn store_image(&self, short: &str, img: &crate::model::ImageData, max_bytes: usize) -> Result<(Vec<BlobRow>, Option<String>)> {
         let decoded = image::load_from_memory(&img.bytes).context("無法解碼")?;
         let (w, h) = (decoded.width(), decoded.height());
         let mut rows = Vec::new();

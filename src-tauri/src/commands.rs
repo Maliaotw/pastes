@@ -188,6 +188,7 @@ pub fn hide_panel(app: AppHandle) -> Res<()> {
 }
 
 pub fn show_main(app: &AppHandle, page: &str) {
+    app.state::<AppState>().rt().nav_page = Some(page.to_string());
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.show();
         let _ = w.unminimize();
@@ -201,6 +202,11 @@ pub fn open_main(app: AppHandle, page: Option<String>) -> Res<()> {
     crate::hide_panel(&app, false);
     show_main(&app, page.as_deref().unwrap_or("summary"));
     Ok(())
+}
+
+#[tauri::command]
+pub fn take_page(state: State<AppState>) -> Res<Option<String>> {
+    Ok(state.rt().nav_page.take())
 }
 
 #[tauri::command]

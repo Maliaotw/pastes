@@ -14,6 +14,11 @@
     status = await api.status().catch(() => null);
   }
 
+  async function syncPage() {
+    const p = await api.takePage().catch(() => null);
+    if (p === "summary" || p === "settings") page = p;
+  }
+
   function onKey(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey)) return;
     if (e.key === "1") page = "summary";
@@ -24,15 +29,19 @@
 
   onMount(() => {
     void loadStatus();
+    void syncPage();
     const offs = [
-      on<string>("navigate", (p) => {
-        if (p === "summary" || p === "settings") page = p;
+      on<string>("navigate", () => {
+        void syncPage();
         void loadStatus();
       }),
       on("status-changed", () => void loadStatus()),
       on("clips-changed", () => void loadStatus()),
     ];
-    const onFocus = () => void loadStatus();
+    const onFocus = () => {
+      void loadStatus();
+      void syncPage();
+    };
     window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onKey);
     return () => {

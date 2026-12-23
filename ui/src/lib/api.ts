@@ -26,6 +26,7 @@ export const api = {
   ignoreNext: () => call<void>("ignore_next"),
   hidePanel: () => call<void>("hide_panel"),
   openMain: (page?: string) => call<void>("open_main", { page: page ?? null }),
+  takePage: () => call<string | null>("take_page"),
   requestAccessibility: () => call<boolean>("request_accessibility"),
   getSettings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),

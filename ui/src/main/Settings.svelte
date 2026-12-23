@@ -228,7 +228,7 @@
   .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .chips li { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-strong); border-radius: 999px; padding: 3px 4px 3px 12px; font-size: 12px; }
   .chips button { border: 0; background: var(--bg-muted); border-radius: 999px; width: 24px; height: 24px; }
-  .savebar { position: sticky; bottom: 0; background: var(--bg); padding: 12px 0; display: flex; gap: 8px; align-items: center; border-bottom: 1px solid var(--border); }
+  .savebar { position: sticky; bottom: 0; z-index: 2; background: var(--bg); padding: 12px 0; display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); box-shadow: 0 -8px 12px -10px rgba(0, 0, 0, 0.25); }
   .ok { color: #15803d; font-size: 13px; }
   .bad { color: var(--danger); font-size: 13px; }
   .note { border: 1px solid var(--border); background: var(--bg-soft); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 8px; }

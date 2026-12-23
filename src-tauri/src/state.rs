@@ -22,6 +22,8 @@ pub struct Runtime {
     pub summary_attempted: HashSet<String>,
     /// 最近一次擷取的說明（例如圖片太大只留縮圖），給設定頁顯示。
     pub last_note: Option<String>,
+    /// 主視窗要切到的頁面。視窗剛建立時網頁可能還沒開始監聽事件，所以也存一份讓網頁自己來拿。
+    pub nav_page: Option<String>,
 }
 
 impl Runtime {

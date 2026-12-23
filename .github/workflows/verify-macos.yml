@@ -47,7 +47,7 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
           ollama pull qwen2.5:0.5b
       - name: 實際操作驗收
-        run: bash scripts/verify/verify-macos.sh target/release/bundle/macos/pastes.app verify-out
+        run: LC_ALL=en_US.UTF-8 bash scripts/verify/verify-macos.sh target/release/bundle/macos/pastes.app verify-out
       - name: 結果寫進 Summary
         if: always()
         run: |
@@ -70,3 +70,13 @@ jobs:
           name: pastes-dmg-${{ matrix.os }}
           path: target/release/bundle/dmg/*.dmg
           if-no-files-found: warn
+      - name: 截圖（縮小後以 base64 印在日誌，方便不能下載 artifact 的地方讀）
+        if: always()
+        run: |
+          [ -d verify-out/shots ] || exit 0
+          mkdir -p /tmp/small
+          for f in verify-out/shots/*.png; do
+            n=$(basename "$f" .png)
+            sips -Z 1100 -s format jpeg -s formatOptions 55 "$f" --out "/tmp/small/$n.jpg" >/dev/null 2>&1 || continue
+            echo "=====SHOT $n====="; base64 -i "/tmp/small/$n.jpg" | tr -d '\n'; echo; echo "=====END====="
+          done

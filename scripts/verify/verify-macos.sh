@@ -11,6 +11,7 @@
 # 不要在自己的 Mac 上跑。要在自己的 Mac 上驗，照 README 手動做。
 
 set -u
+export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
 APP=${1:?用法：verify-macos.sh <pastes.app> <輸出資料夾>}
 OUT=${2:?用法：verify-macos.sh <pastes.app> <輸出資料夾>}
 APP=$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")
@@ -130,12 +131,13 @@ start_app
 if pgrep -x pastes >/dev/null; then
   policy=$("$H" policy "$BID" 2>>"$LOG")
   titles=$("$H" tray-titles "$BID" 2>>"$LOG" | tr '\n' '|')
-  log "activationPolicy=$policy 選單：$titles"
+  log "activationPolicy=${policy} 選單：${titles}"
+  [ -z "$titles" ] && "$H" tray-dump "$BID" >>"$LOG" 2>&1
   "$H" tray "$BID" 2>>"$LOG"; sleep 0.6; shot 01-tray-menu; key esc
   if [ "$policy" = accessory ] && echo "$titles" | grep -q "記錄中"; then
     pass 1 "建置成功（含 .dmg）；App 啟動後選單列有圖示、選單顯示「${titles%%|*}」；activationPolicy=accessory，Dock 沒有圖示"
   else
-    fail 1 "activationPolicy=$policy；選單項目：$titles"
+    fail 1 "activationPolicy=${policy}；選單項目：$titles"
   fi
 else
   fail 1 "App 沒有啟動起來，見 app.err"
@@ -147,7 +149,7 @@ te_clear; open_panel
 banner=$("$H" ax-find "$BID" "還沒有輔助使用權限" 2>>"$LOG"); shot 02a-panel-no-permission
 key return; sleep 2.2
 nopaste_text=$(te_text); pbnow=$("$H" pbtext)
-log "授權前：提示=$banner；TextEdit=「$nopaste_text」；剪貼簿=「$pbnow」"
+log "授權前：提示=${banner}；TextEdit=「${nopaste_text}」；剪貼簿=「${pbnow}」"
 
 # 授權（等同使用者在系統設定打開 pastes），重開 App
 stop_app
@@ -158,11 +160,11 @@ te_clear; open_panel
 banner_after=$("$H" ax-find "$BID" "還沒有輔助使用權限" 2>>"$LOG")
 key return; sleep 1.5
 after_text=$(te_text); shot 02b-pasted-after-permission
-log "授權後：提示=${banner_after:-（沒有）}；TextEdit=「$after_text」"
+log "授權後：提示=${banner_after:-（沒有）}；TextEdit=「${after_text}」"
 if [ -n "$banner" ] && [ -z "$nopaste_text" ] && [ "$pbnow" = "before-permission 授權前的一筆" ] && [ -z "$banner_after" ] && [ "$after_text" = "before-permission 授權前的一筆" ]; then
   pass 2 "沒權限時面板顯示提示、↵ 只複製；寫入輔助使用權限後提示消失、↵ 直接貼進 TextEdit。按「給權限」打開系統設定這一步沒驗（CI 不能點系統設定）"
 else
-  fail 2 "提示=${banner:-無}；授權前 TextEdit=「$nopaste_text」剪貼簿=「$pbnow」；授權後提示=${banner_after:-無} TextEdit=「$after_text」"
+  fail 2 "提示=${banner:-無}；授權前 TextEdit=「${nopaste_text}」剪貼簿=「${pbnow}」；授權後提示=${banner_after:-無} TextEdit=「${after_text}」"
 fi
 
 # ---------- 擷取：#3 到 #8 ----------
@@ -172,7 +174,7 @@ front=$("$H" frontmost)
 printf 'kubectl get pods' | pbcopy
 if id=$(wait_clip 'kubectl get pods'); then
   k=$(col "$id" kind); s=$(col "$id" source_app)
-  if [ "$k" = code ] && echo "$s" | grep -qi terminal; then pass 3 "類型 code，來源「$s」（前景 $front）"; else fail 3 "類型 $k，來源「$s」（前景 $front）"; fi
+  if [ "$k" = code ] && echo "$s" | grep -qi terminal; then pass 3 "類型 code，來源「${s}」（前景 ${front}）"; else fail 3 "類型 ${k}，來源「${s}」（前景 ${front}）"; fi
 else fail 3 "沒有記錄到"; fi
 osascript -e 'tell application "Terminal" to quit' >/dev/null 2>&1
 
@@ -192,14 +194,14 @@ fi
 osascript -e 'tell application "Safari" to quit' >/dev/null 2>&1
 if [ -n "$rid" ]; then
   k=$(col "$rid" kind); fm=$(sql "select group_concat(format) from blobs where clip_id=$rid")
-  log "有格式文字：來源 $rich_src，類型 $k，附加格式 $fm"
-  if [ "$k" = text ] && echo "$fm" | grep -Eq 'html|rtf'; then pass 4 "從 $rich_src 複製有粗體的文字：類型 text，存了 $fm（面板顯示「含格式」見截圖 04）"; else fail 4 "類型 $k，格式 ${fm:-無}"; fi
+  log "有格式文字：來源 ${rich_src}，類型 ${k}，附加格式 $fm"
+  if [ "$k" = text ] && echo "$fm" | grep -Eq 'html|rtf'; then pass 4 "從 $rich_src 複製有粗體的文字：類型 text，存了 ${fm}（面板顯示「含格式」見截圖 04）"; else fail 4 "類型 ${k}，格式 ${fm:-無}"; fi
 else fail 4 "Safari 和 TextEdit 都沒複製到"; fi
 
 printf 'https://github.com/Maliaotw/pastes' | pbcopy; lid=$(wait_clip 'https://github.com/Maliaotw/pastes')
 printf '#2563EB' | pbcopy; cid=$(wait_clip '#2563EB')
 lk=$(col "${lid:-0}" kind); ck=$(col "${cid:-0}" kind)
-if [ "$lk" = link ] && [ "$ck" = color ]; then pass 5 "網址類型 link；#2563EB 類型 color"; else fail 5 "網址類型「$lk」，顏色類型「$ck」"; fi
+if [ "$lk" = link ] && [ "$ck" = color ]; then pass 5 "網址類型 link；#2563EB 類型 color"; else fail 5 "網址類型「${lk}」，顏色類型「${ck}」"; fi
 
 before=$(sql "select count(*) from clips where kind='image'")
 screencapture -c -x
@@ -224,7 +226,7 @@ printf 'dup-check 重複測試' | pbcopy; sleep 1.2
 n=$(sql "select count(*) from clips where text='dup-check 重複測試'")
 cc=$(sql "select copy_count from clips where text='dup-check 重複測試'")
 top=$(sql "select text from clips where pinned=0 order by last_seen desc limit 1")
-if [ "$n" = 1 ] && [ "$cc" = 2 ] && [ "$top" = 'dup-check 重複測試' ]; then pass 8 "同一段複製兩次：1 筆、copy_count=2、排在最上面"; else fail 8 "筆數 $n、次數 $cc、最上面「$top」"; fi
+if [ "$n" = 1 ] && [ "$cc" = 2 ] && [ "$top" = 'dup-check 重複測試' ]; then pass 8 "同一段複製兩次：1 筆、copy_count=2、排在最上面"; else fail 8 "筆數 ${n}、次數 ${cc}、最上面「${top}」"; fi
 
 # ---------- 快速面板：#9 到 #17 ----------
 
@@ -235,20 +237,20 @@ open -a TextEdit "$OUT/work/target.rtf"; sleep 1
 
 te_clear; open_panel; shot 09-panel; key down; key return; sleep 1.2
 t=$(te_text)
-if [ "$t" = 'scenario-one 倒數第二筆' ]; then pass 9 "⇧⌘V、↓、↵ 把第二新的一筆貼進 TextEdit 游標處"; else fail 9 "TextEdit 內容「$t」"; fi
+if [ "$t" = 'scenario-one 倒數第二筆' ]; then pass 9 "⇧⌘V、↓、↵ 把第二新的一筆貼進 TextEdit 游標處"; else fail 9 "TextEdit 內容「${t}」"; fi
 
 te_clear; open_panel; typ 報表; shot 10-search-zh; key return; sleep 1.2
 t=$(te_text)
-if [ "$t" = '月底報表要寄給 PM' ]; then pass 10 "打「報表」兩個中文字找到並貼上"; else fail 10 "TextEdit 內容「$t」"; fi
+if [ "$t" = '月底報表要寄給 PM' ]; then pass 10 "打「報表」兩個中文字找到並貼上"; else fail 10 "TextEdit 內容「${t}」"; fi
 
 te_clear; open_panel; typ type:img; shot 11-type-img; key return; sleep 1.5
 t=$(te_text); shot 11b-image-pasted
-if printf '%s' "$t" | grep -q $'\xef\xbf\xbc'; then pass 11 "type:img 找到截圖，↵ 貼進 TextEdit 成為圖片（TextEdit 代替備忘錄）"; else fail 11 "TextEdit 沒有圖片附件，內容「$t」"; fi
+if printf '%s' "$t" | grep -q $'\xef\xbf\xbc'; then pass 11 "type:img 找到截圖，↵ 貼進 TextEdit 成為圖片（TextEdit 代替備忘錄）"; else fail 11 "TextEdit 沒有圖片附件，內容「${t}」"; fi
 
 te_clear; open_panel; typ kubectl; sleep 0.3; key cmd+p; sleep 0.6; shot 12-pinned; key esc; key esc; panel_wait hidden
 te_clear; open_panel; key cmd+1; sleep 1.2
 t=$(te_text); pinned=$(sql "select pinned from clips where text='kubectl get pods'")
-if [ "$pinned" = 1 ] && [ "$t" = 'kubectl get pods' ]; then pass 12 "⌘P 釘選後，⇧⌘V、⌘1 直接貼上"; else fail 12 "pinned=$pinned，TextEdit「$t」"; fi
+if [ "$pinned" = 1 ] && [ "$t" = 'kubectl get pods' ]; then pass 12 "⌘P 釘選後，⇧⌘V、⌘1 直接貼上"; else fail 12 "pinned=${pinned}，TextEdit「${t}」"; fi
 
 if [ -n "${rid:-}" ]; then
   te_clear; open_panel; typ pastes-rich; shot 13-rich-preview; key shift+return; sleep 1.2
@@ -256,8 +258,8 @@ if [ -n "${rid:-}" ]; then
   te_clear; open_panel; typ pastes-rich; key return; sleep 1.2
   rich_t=$(te_text); rich_fonts=$("$H" ax-bold "$TE" 2>>"$LOG"); rich_bold=$?
   shot 13b-rich-pasted
-  log "⇧↵：粗體=$plain_bold 「$plain_t」；↵：粗體=$rich_bold 字型=$rich_fonts"
-  if echo "$plain_t" | grep -q boldword && [ "$plain_bold" != 0 ] && [ "$rich_bold" = 0 ]; then pass 13 "⇧↵ 貼成純文字沒有粗體；↵ 保留粗體（字型 $rich_fonts）"; else fail 13 "⇧↵ 粗體=$plain_bold，↵ 粗體=$rich_bold（0 表示有粗體），字型 $rich_fonts"; fi
+  log "⇧↵：粗體=$plain_bold 「${plain_t}」；↵：粗體=$rich_bold 字型=$rich_fonts"
+  if echo "$plain_t" | grep -q boldword && [ "$plain_bold" != 0 ] && [ "$rich_bold" = 0 ]; then pass 13 "⇧↵ 貼成純文字沒有粗體；↵ 保留粗體（字型 ${rich_fonts}）"; else fail 13 "⇧↵ 粗體=${plain_bold}，↵ 粗體=${rich_bold}（0 表示有粗體），字型 $rich_fonts"; fi
 else fail 13 "前面沒有複製到有格式的文字，沒辦法測"; fi
 
 printf 'copy-only 只複製這筆' | pbcopy; wait_clip 'copy-only 只複製這筆' >/dev/null
@@ -268,11 +270,11 @@ pbt=$("$H" pbtext); still=$("$H" panel); shot 14-copy-only
 key esc; typ delete-me; key cmd+backspace; sleep 0.8; shot 14b-deleted
 gone=$(sql "select count(*) from clips where text='delete-me 要刪掉的這筆'")
 key esc; key esc; panel_wait hidden
-if [ "$pbt" = 'copy-only 只複製這筆' ] && [ "$still" = shown ] && [ "$gone" = 0 ]; then pass 14 "⌘↵ 只寫入剪貼簿、面板還開著；⌘⌫ 從資料庫刪掉"; else fail 14 "剪貼簿「$pbt」，面板 $still，刪除後剩 $gone 筆"; fi
+if [ "$pbt" = 'copy-only 只複製這筆' ] && [ "$still" = shown ] && [ "$gone" = 0 ]; then pass 14 "⌘↵ 只寫入剪貼簿、面板還開著；⌘⌫ 從資料庫刪掉"; else fail 14 "剪貼簿「${pbt}」，面板 ${still}，刪除後剩 $gone 筆"; fi
 
 te_front; open_panel; typ zzz; key esc; s1=$("$H" panel); shot 15-esc-once
 key esc; panel_wait hidden; s2=$("$H" panel); sleep 0.5; f=$("$H" frontmost)
-if [ "$s1" = shown ] && [ "$s2" = hidden ] && [ "$f" = "$TE" ]; then pass 15 "第一次 Esc 清空搜尋、面板還在；第二次收起，焦點回到 TextEdit"; else fail 15 "第一次後 $s1，第二次後 $s2，前景 $f"; fi
+if [ "$s1" = shown ] && [ "$s2" = hidden ] && [ "$f" = "$TE" ]; then pass 15 "第一次 Esc 清空搜尋、面板還在；第二次收起，焦點回到 TextEdit"; else fail 15 "第一次後 ${s1}，第二次後 ${s2}，前景 $f"; fi
 
 te_front
 if "$H" ax-fullscreen "$TE" 2>>"$LOG"; then
@@ -285,7 +287,7 @@ te_front; lat=$("$H" latency 15 2>>"$LOG")
 stats=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{printf "中位數 %s ms，最快 %s，最慢 %s", a[int((NR+1)/2)], a[1], a[NR]}')
 med=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
 log "叫出面板延遲（ms）：$lat"
-if [ "${med:--1}" -ge 0 ] 2>/dev/null && [ "$med" -le 150 ]; then pass 17 "送出 ⇧⌘V 到面板出現在畫面上：$stats（15 次，CI 虛擬機）"; else fail 17 "送出 ⇧⌘V 到面板出現：$stats（目標 150 ms）"; fi
+if [ "${med:--1}" -ge 0 ] 2>/dev/null && [ "$med" -le 150 ]; then pass 17 "送出 ⇧⌘V 到面板出現在畫面上：${stats}（15 次，CI 虛擬機）"; else fail 17 "送出 ⇧⌘V 到面板出現：${stats}（目標 150 ms）"; fi
 
 # ---------- 隱私：#18 到 #22 ----------
 
@@ -310,7 +312,7 @@ te_front; open_panel; typ password; sleep 0.5; shot 19-masked
 shown=$("$H" ax-find "$BID" abc12345 2>>"$LOG"); shot 19b-revealed
 key esc; key esc; panel_wait hidden
 log "遮蔽：redacted=$red masked=$msk 搜尋筆數=$hits 顯示原文=$shown"
-if [ "$red" = 1 ] && echo "$msk" | grep -q "已遮蔽" && [ "$hits" = 0 ] && [ -n "$shown" ]; then pass 19 "列表顯示「$msk」；搜尋 abc12345 0 筆；按「顯示原文」後看得到"; else fail 19 "redacted=$red masked=「$msk」搜尋 $hits 筆，顯示原文後找到=「$shown」"; fi
+if [ "$red" = 1 ] && echo "$msk" | grep -q "已遮蔽" && [ "$hits" = 0 ] && [ -n "$shown" ]; then pass 19 "列表顯示「${msk}」；搜尋 abc12345 0 筆；按「顯示原文」後看得到"; else fail 19 "redacted=$red masked=「${msk}」搜尋 $hits 筆，顯示原文後找到=「${shown}」"; fi
 
 "$H" tray "$BID" 暫停記錄 30 分鐘 2>>"$LOG"; sleep 1
 printf 'paused-copy 暫停中' | pbcopy; p1=$(no_clip paused-copy && echo ok)
@@ -337,11 +339,11 @@ fi
 st=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")
 sleep 2; shot 23b-summary-done
 cite=$("$H" ax-press "$BID" " 筆" 2>>"$LOG" && echo ok); sleep 1; shot 23c-sources
-log "日報：$st；檔案：$(ls -l "$OUTMD" 2>&1)"
+log "日報：${st}；檔案：$(ls -l "$OUTMD" 2>&1)"
 cp "$OUTMD" "$OUT/summary-$TODAY.md" 2>/dev/null
 if [ -s "$OUTMD" ] && echo "$st" | grep -q '^ok'; then
   if [ "$cite" = ok ]; then pass 23 "用 Ollama $MODEL 按「現在產生」產生日報，主視窗顯示；點「n 筆」列出來源（截圖 23c）"; else pass 23 "用 Ollama $MODEL 產生日報並顯示；小模型沒寫 [#編號]，沒有可以點的「n 筆」（截圖 23b，日報原文已存）"; fi
-else fail 23 "日報狀態「$st」，檔案 $( [ -f "$OUTMD" ] && echo 有 || echo 沒有 )"; fi
+else fail 23 "日報狀態「${st}」，檔案 $( [ -f "$OUTMD" ] && echo 有 || echo 沒有 )"; fi
 
 pkill -x ollama 2>/dev/null; pkill -f "ollama serve" 2>/dev/null; sleep 2
 "$H" ax-press "$BID" 重新產生 2>>"$LOG" || "$H" ax-press "$BID" 現在產生 2>>"$LOG"
@@ -358,7 +360,7 @@ next=$(date -v+1M +%H:%M)
 sql "UPDATE settings SET value=json_set(value,'$.summary_time','$next') WHERE key='app'"
 start_app
 for _ in $(seq 1 100); do [ -s "$OUTMD" ] && break; sleep 3; done
-if [ -s "$OUTMD" ]; then pass 25 "排程時間設成 $next，App 開著，時間到後自動寫出 ~/Documents/pastes-daily/$TODAY.md（用 23:50 以外的時間驗同一段程式）"; else fail 25 "排程時間 $next 過後 5 分鐘沒有日報；summaries=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")"; fi
+if [ -s "$OUTMD" ]; then pass 25 "排程時間設成 ${next}，App 開著，時間到後自動寫出 ~/Documents/pastes-daily/$TODAY.md（用 23:50 以外的時間驗同一段程式）"; else fail 25 "排程時間 $next 過後 5 分鐘沒有日報；summaries=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")"; fi
 
 # ---------- 資料：#26（#27 在 workflow 裡跑 bench） ----------
 
@@ -392,4 +394,6 @@ manual 28 "連續一週自用：只能本人用"
 stop_app
 cp "$DB" "$OUT/pastes.sqlite" 2>/dev/null
 log "完成：$(cut -f2 "$RES" | sort | uniq -c | tr '\n' ' ')"
+echo "===== results.tsv ====="; cat "$RES"
+echo "===== app.err（最後 40 行）====="; tail -40 "$OUT/app.err" 2>/dev/null
 ! grep -q $'\tfail\t' "$RES"

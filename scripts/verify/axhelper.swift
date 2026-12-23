@@ -199,8 +199,24 @@ func openTray(_ bundle: String) -> AXUIElement {
     let bar = extras as! AXUIElement
     guard let item = children(bar).first else { die("選單列圖示沒有項目") }
     AXUIElementPerformAction(item, kAXPressAction as CFString)
-    usleep(500_000)
+    // 選單打開後項目才會出現在 AX 樹裡，等最多 3 秒
+    for _ in 0..<30 {
+        usleep(100_000)
+        if !menuItems(item).isEmpty { break }
+    }
     return item
+}
+
+func dump(_ el: AXUIElement, _ depth: Int = 0) {
+    if depth > 8 { return }
+    print(String(repeating: "  ", count: depth) + "\(str(el, kAXRoleAttribute)) [\(label(el))] actions=\(actionNames(el))")
+    for c in children(el) { dump(c, depth + 1) }
+}
+
+func actionNames(_ el: AXUIElement) -> [String] {
+    var names: CFArray?
+    AXUIElementCopyActionNames(el, &names)
+    return (names as? [String]) ?? []
 }
 
 // ---------- 指令 ----------
@@ -309,6 +325,22 @@ case "ax-fullscreen":
     // swiftlint:disable:next force_cast
     let r = AXUIElementSetAttributeValue(w as! AXUIElement, "AXFullScreen" as CFString, kCFBooleanTrue)
     exit(r == .success ? 0 : 6)
+case "tray-dump":
+    let a = axApp(rest.first ?? "tw.maliao.pastes")
+    print("attributes: \({ () -> [String] in var n: CFArray?; AXUIElementCopyAttributeNames(a, &n); return (n as? [String]) ?? [] }())")
+    if let extras = attr(a, "AXExtrasMenuBar") {
+        let bar = extras as! AXUIElement
+        dump(bar)
+        if let item = children(bar).first {
+            AXUIElementPerformAction(item, kAXPressAction as CFString)
+            usleep(1_500_000)
+            print("--- 按下之後 ---")
+            dump(bar)
+            postKey("esc")
+        }
+    } else {
+        print("沒有 AXExtrasMenuBar")
+    }
 case "tray-titles":
     let item = openTray(rest.first ?? "tw.maliao.pastes")
     for m in menuItems(item) { print(str(m, kAXTitleAttribute)) }

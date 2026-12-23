@@ -17,4 +17,6 @@ pub use settings::Settings;
 pub use store::{SearchOpts, Store};
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod store_tests;

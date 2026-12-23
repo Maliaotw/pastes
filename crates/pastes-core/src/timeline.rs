@@ -71,8 +71,10 @@ impl Store {
         );
         let slots = self.pin_slots()?;
         let mut st = self.conn().prepare(&sql)?;
+        // usize::MAX 之類放不進 i64 的值當成「全部」（SQLite 的 LIMIT -1）
+        let limit = i64::try_from(limit).unwrap_or(-1);
         let ncols = Store::COLS.split(',').count();
-        let rows = st.query_map(params![s, e, limit as i64, offset as i64], |r| {
+        let rows = st.query_map(params![s, e, limit, offset as i64], |r| {
             let clip = self.view_from_row(r, &slots)?;
             Ok((clip, r.get::<_, i64>(ncols)?, r.get::<_, i64>(ncols + 1)?))
         })?;
@@ -120,7 +122,8 @@ pub fn summary_headline(md: &str, max: usize) -> Option<String> {
 }
 
 fn clean_line(t: &str, max: usize) -> String {
-    let re = regex::Regex::new(r"\s*\[#\d+\]").unwrap();
+    // 和日報頁的來源編號同一種寫法：[#1]、[#1, #3]、[#1、#3]
+    let re = regex::Regex::new(r"\s*\[#\d+(?:\s*[,，、]\s*#\d+)*\]").unwrap();
     let t = re.replace_all(t, "");
     let t = t.replace("【推測】", "").replace("**", "");
     let t = t.trim();
@@ -143,5 +146,6 @@ mod tests {
         assert_eq!(summary_headline("## 重要片段\n- 【推測】很長很長的一句話", 4).as_deref(), Some("很長很長…"));
         assert_eq!(summary_headline("# 標題\n", 60), None);
         assert_eq!(summary_headline("## 今天做了什麼\n1. 第一點 [#2]\n", 60).as_deref(), Some("第一點"));
+        assert_eq!(summary_headline("## 今天做了什麼\n- 重啟 web 服務 [#1, #3]\n", 60).as_deref(), Some("重啟 web 服務"));
     }
 }

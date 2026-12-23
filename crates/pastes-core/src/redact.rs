@@ -106,6 +106,37 @@ pub fn redact(input: &str) -> Redacted {
     Redacted { text, hits, first_label }
 }
 
+/// 圖片辨識出的文字用這個：除了一般遮蔽，還處理被換行切開的敏感字串。
+///
+/// OCR 的換行來自畫面排版，不是內容：終端機或視窗太窄時，一個 token 會被折成兩行，
+/// 兩半各自都不符合規則。所以把每一行的最後一個字和下一行的第一個字接起來再比一次，
+/// 接起來才命中的，兩半都遮掉。
+pub fn redact_wrapped(input: &str) -> Redacted {
+    let base = redact(input);
+    let mut lines: Vec<String> = base.text.split('\n').map(str::to_string).collect();
+    let mut hits = base.hits;
+    let mut first_label = base.first_label;
+    for i in 0..lines.len().saturating_sub(1) {
+        let (Some(tail), Some(head)) = (lines[i].split_whitespace().last().map(str::to_string), lines[i + 1].split_whitespace().next().map(str::to_string)) else {
+            continue;
+        };
+        if tail.contains(MASK) || head.contains(MASK) {
+            continue;
+        }
+        let joined = redact(&format!("{tail}{head}"));
+        if joined.hits == 0 {
+            continue;
+        }
+        hits += 1;
+        first_label = first_label.or(joined.first_label);
+        let cut = lines[i].rfind(&tail).unwrap_or(0);
+        lines[i] = format!("{}{MASK}", &lines[i][..cut]);
+        let start = lines[i + 1].find(&head).unwrap_or(0);
+        lines[i + 1] = format!("{}{MASK}{}", &lines[i + 1][..start], &lines[i + 1][start + head.len()..]);
+    }
+    Redacted { text: lines.join("\n"), hits, first_label }
+}
+
 pub fn rule_names() -> Vec<String> {
     RULES.rules.iter().map(|r| r.name.clone()).collect()
 }
@@ -148,6 +179,23 @@ mod tests {
         assert_eq!(r.hits, 0);
         assert_eq!(r.text, "kubectl -n rms rollout restart deploy/rms-web");
         assert!(r.first_label.is_none());
+    }
+
+    #[test]
+    fn wrapped_tokens_in_ocr_text() {
+        // 審查時用 tesseract 實際辨識出來的折行（token 為假值）
+        let r = redact_wrapped("$ gh auth token\nghp_R8kQ2mZ7xW4n\nLp9Tv3Yc6Hs1Bd5Fg0Ja\n$ echo done");
+        assert!(!r.text.contains("Lp9Tv3") && !r.text.contains("ghp_R8"), "{}", r.text);
+        assert!(r.text.contains("$ echo done"));
+        let r = redact_wrapped("$ export GITHUB_TOKEN\nghp_aB3dE5gH7jK9\nmN1pQ3sT5vW7xY9zA1cD3\nAWS key: AKIAIOSFOD\nNN7EXAMPLE");
+        assert!(!r.text.contains("mN1pQ3") && !r.text.contains("NN7EXAMPLE") && !r.text.contains("AKIAIOSFOD"), "{}", r.text);
+        assert!(r.text.starts_with("$ export GITHUB_TOKEN\n"));
+        assert!(r.text.contains("AWS key: [已遮蔽]"), "{}", r.text);
+        let r = redact_wrapped("password=\nhunter22 送出");
+        assert!(!r.text.contains("hunter22") && r.text.ends_with(" 送出"), "{}", r.text);
+        // 一般的兩行字不受影響
+        let r = redact_wrapped("訂單編號 A-1024\nValidationError: field required");
+        assert_eq!((r.hits, r.text.as_str()), (0, "訂單編號 A-1024\nValidationError: field required"));
     }
 
     #[test]

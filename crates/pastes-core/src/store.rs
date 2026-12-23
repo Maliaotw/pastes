@@ -25,9 +25,10 @@ pub const THUMB_PX: u32 = 256;
 /// 從歷史貼回時記在 copy_events 的來源名稱。
 pub const PASTE_SOURCE: &str = "pastes 貼上";
 
-const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS clips (
-    id            INTEGER PRIMARY KEY,
+/// clips 表（版本 2）。id 用 AUTOINCREMENT：刪掉的 id 不會再給新的紀錄，
+/// 背景文字辨識、開著的釘圖、時間軸的連結才不會指到別的內容。
+const CLIPS_COLUMNS: &str = r#"
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
     kind          TEXT NOT NULL,
     text          TEXT,
     masked        TEXT,
@@ -44,11 +45,23 @@ CREATE TABLE IF NOT EXISTS clips (
     bytes         INTEGER NOT NULL DEFAULT 0,
     -- 匯入的舊資料：不受保留天數限制，否則幾年前的紀錄一匯入就被清掉
     keep          INTEGER NOT NULL DEFAULT 0,
+    shot          INTEGER NOT NULL DEFAULT 0,
+    ocr           TEXT,
+    ocr_masked    TEXT,
+    ocr_status    TEXT,
+    pin_group     INTEGER,
     UNIQUE(kind, hash)
-);
+"#;
+
+const CLIPS_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS clips_last_seen ON clips(last_seen DESC);
 CREATE INDEX IF NOT EXISTS clips_unpinned_recent ON clips(pinned, last_seen DESC);
 CREATE INDEX IF NOT EXISTS clips_pinned ON clips(pinned, pin_sort);
+CREATE INDEX IF NOT EXISTS clips_ocr_todo ON clips(kind, ocr_status);
+CREATE INDEX IF NOT EXISTS clips_pin_group ON clips(pin_group);
+";
+
+const SCHEMA: &str = r#"
 
 CREATE TABLE IF NOT EXISTS blobs (
     id      INTEGER PRIMARY KEY,
@@ -94,7 +107,7 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#;
 
-/// 版本 1 → 2 要加的欄位：(欄位名, 定義)。
+/// 版本 1 的 clips 沒有的欄位，重建前先補上，才能整表複製過去。
 const V2_COLUMNS: &[(&str, &str)] = &[
     ("shot", "INTEGER NOT NULL DEFAULT 0"),
     ("ocr", "TEXT"),
@@ -103,18 +116,47 @@ const V2_COLUMNS: &[(&str, &str)] = &[
     ("pin_group", "INTEGER"),
 ];
 
+/// 建立或升級 clips 表。在 open 的寫入交易裡執行，兩個程序同時打開也只會升級一次。
 fn migrate(conn: &Connection) -> Result<()> {
-    let mut st = conn.prepare("PRAGMA table_info(clips)")?;
-    let have: Vec<String> = st.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
-    for (name, def) in V2_COLUMNS {
-        if !have.iter().any(|h| h == name) {
-            conn.execute_batch(&format!("ALTER TABLE clips ADD COLUMN {name} {def}"))?;
+    let existing: Option<String> =
+        conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'clips'", [], |r| r.get(0)).optional()?;
+    match existing {
+        None => conn.execute_batch(&format!("CREATE TABLE clips ({CLIPS_COLUMNS});"))?,
+        Some(sql) if !sql.contains("AUTOINCREMENT") => {
+            // 第一期的表：id 沒有 AUTOINCREMENT，刪掉最新一筆後 id 會被下一筆重複使用。
+            // SQLite 不能直接改，照官方的做法建新表、整表複製、換名字（呼叫前已關掉外鍵檢查，
+            // 否則刪舊表會連帶刪掉 blobs 與 copy_events）。
+            let mut st = conn.prepare("PRAGMA table_info(clips)")?;
+            let have: Vec<String> = st.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
+            drop(st);
+            for (name, def) in V2_COLUMNS {
+                if !have.iter().any(|h| h == name) {
+                    conn.execute_batch(&format!("ALTER TABLE clips ADD COLUMN {name} {def}"))?;
+                }
+            }
+            let cols = "id, kind, text, masked, redact_label, hash, source_app, source_bundle, first_seen, last_seen, copy_count, \
+                        pinned, pin_sort, redacted, bytes, keep, shot, ocr, ocr_masked, ocr_status, pin_group";
+            conn.execute_batch(&format!(
+                "CREATE TABLE clips_v2 ({CLIPS_COLUMNS});
+                 INSERT INTO clips_v2 ({cols}) SELECT {cols} FROM clips;
+                 DROP TABLE clips;
+                 ALTER TABLE clips_v2 RENAME TO clips;"
+            ))?;
+            // 舊表已經重用過、或刪掉後還被別處記著的 id（全文索引、複製紀錄、圖片），新紀錄都不要再拿到
+            let mut top: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM clips", [], |r| r.get(0))?;
+            for (table, col) in [("clips_fts", "rowid"), ("copy_events", "clip_id"), ("blobs", "clip_id")] {
+                let exists: bool = conn.query_row(
+                    "SELECT COUNT(*) > 0 FROM sqlite_master WHERE name = ?1", [table], |r| r.get(0))?;
+                if exists {
+                    top = top.max(conn.query_row(&format!("SELECT COALESCE(MAX({col}), 0) FROM {table}"), [], |r| r.get(0))?);
+                }
+            }
+            conn.execute("DELETE FROM sqlite_sequence WHERE name = 'clips'", [])?;
+            conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('clips', ?1)", [top])?;
         }
+        Some(_) => {}
     }
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS clips_ocr_todo ON clips(kind, ocr_status);
-         CREATE INDEX IF NOT EXISTS clips_pin_group ON clips(pin_group);",
-    )?;
+    conn.execute_batch(CLIPS_INDEXES)?;
     Ok(())
 }
 
@@ -214,23 +256,59 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// 只在 SQLite 回「忙碌／鎖住」時重試，最多約 10 秒；其他錯誤直接回傳。
+fn retry_busy<T>(mut f: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match f() {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 impl Store {
     /// 打開（或建立）`<root>/pastes.sqlite`。
     pub fn open(root: impl AsRef<Path>) -> Result<Store> {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(root.join("blobs")).with_context(|| format!("無法建立資料夾 {}", root.display()))?;
         let conn = Connection::open(root.join("pastes.sqlite"))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        // 先設等待時間：App 與 pastes-cli 同時打開時，後到的等前一個做完，不要直接失敗
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // 切換到 WAL 要拿排他鎖，SQLite 遇到別人正在切換時不會走等待時間、直接回「locked」，
+        // 所以這一步自己重試
+        retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.busy_timeout(std::time::Duration::from_secs(3))?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > SCHEMA_VERSION {
-            bail!("資料庫版本 {version} 比這個 App 新（{SCHEMA_VERSION}），請更新 App");
+        // 升級要重建 clips 表，外鍵檢查必須在交易外關掉
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let setup = (|| -> Result<()> {
+            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if version > SCHEMA_VERSION {
+                bail!("資料庫版本 {version} 比這個 App 新（{SCHEMA_VERSION}），請更新 App");
+            }
+            migrate(&conn)?;
+            conn.execute_batch(SCHEMA)?;
+            let broken: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+            if broken > 0 {
+                bail!("資料庫升級後有 {broken} 筆關聯對不上，已取消升級");
+            }
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(())
+        })();
+        match setup {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
         }
-        conn.execute_batch(SCHEMA)?;
-        migrate(&conn)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(Store { conn, root })
     }
 
@@ -390,6 +468,9 @@ impl Store {
                 params![id, format, path.to_string_lossy(), w, h, b],
             )?;
         }
+        // 全文索引和 clips 不是同一張表：新 id 若還留著舊的索引列（舊版刪除沒清乾淨），先清掉，
+        // 否則這一筆和之後每一筆都會記錄失敗
+        tx.execute("DELETE FROM clips_fts WHERE rowid = ?1", [id])?;
         tx.execute("INSERT INTO clips_fts(rowid, body, app) VALUES(?1, ?2, ?3)", params![id, search_body, app_name.unwrap_or_default()])?;
         tx.execute("INSERT INTO copy_events(clip_id, at, source_app) VALUES(?1, ?2, ?3)", params![id, at, cap.source.name.clone().or(cap.source.bundle_id.clone())])?;
         tx.commit()?;
@@ -496,7 +577,8 @@ impl Store {
         }
         let cutoff = now - retention_days as i64 * 86_400_000;
         let n = self.delete_where("c.pinned = 0 AND c.keep = 0 AND c.last_seen < ?1", &[&cutoff])?;
-        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0)", [cutoff])?;
+        // 釘選的和匯入的不受保留天數限制，它們的複製紀錄也留著，時間軸才找得到它們
+        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0 AND pinned = 0)", [cutoff])?;
         Ok(n)
     }
 
@@ -717,7 +799,7 @@ impl Store {
         let status = if status == "done" && text.is_none() { "empty" } else { status };
         let (masked, label) = match text {
             Some(t) => {
-                let r = redact(t);
+                let r = crate::redact::redact_wrapped(t);
                 if r.hits > 0 {
                     (Some(r.text), r.first_label)
                 } else {
@@ -727,9 +809,15 @@ impl Store {
             None => (None, None),
         };
         let _ = label;
-        self.conn.execute("UPDATE clips SET ocr = ?2, ocr_masked = ?3, ocr_status = ?4 WHERE id = ?1", params![id, text, masked, status])?;
-        let body = masked.as_deref().or(text).unwrap_or("");
-        self.conn.execute("UPDATE clips_fts SET body = ?2 WHERE rowid = ?1", params![id, body])?;
+        // 只寫回還在的那張圖片：辨識期間這筆可能被刪掉了（id 不會重複使用，見 migrate）
+        let n = self.conn.execute(
+            "UPDATE clips SET ocr = ?2, ocr_masked = ?3, ocr_status = ?4 WHERE id = ?1 AND kind = 'image'",
+            params![id, text, masked, status],
+        )?;
+        if n == 1 {
+            let body = masked.as_deref().or(text).unwrap_or("");
+            self.conn.execute("UPDATE clips_fts SET body = ?2 WHERE rowid = ?1", params![id, body])?;
+        }
         Ok(())
     }
 

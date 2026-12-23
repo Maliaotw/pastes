@@ -127,6 +127,17 @@ fn fence(body: &str) -> String {
     "`".repeat(longest.max(2) + 1)
 }
 
+/// 行內程式碼：內容有反引號時，外面用更長的反引號串包起來，並在兩側加空白（Markdown 的規定）。
+fn inline_code(t: &str) -> String {
+    let f = fence(t);
+    let ticks = &f[..f.len() - 1];
+    if t.contains('`') {
+        format!("{ticks} {t} {ticks}")
+    } else {
+        format!("`{t}`")
+    }
+}
+
 pub fn to_markdown(x: &Export) -> String {
     let mut out = String::new();
     let title = match &x.date {
@@ -175,7 +186,7 @@ pub fn to_markdown(x: &Export) -> String {
             }
             Kind::File => {
                 for f in &it.files {
-                    out.push_str(&format!("- `{f}`\n"));
+                    out.push_str(&format!("- {}\n", inline_code(f)));
                 }
             }
             Kind::Code => {

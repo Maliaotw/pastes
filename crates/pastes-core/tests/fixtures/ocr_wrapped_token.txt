@@ -1,0 +1,4 @@
+$ gh auth token
+ghp_R8kQ2mZ7xW4n
+Lp9Tv3Yc6Hs1Bd5Fg0Ja
+$ echo done

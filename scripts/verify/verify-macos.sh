@@ -98,8 +98,8 @@ tray_do() {
   if "$H" tray "$BID" "$@" 2>>"$LOG"; then return 0; fi
   log "AX 找不到選單項目「$*」，改用鍵盤"
   case "$1" in
-    今日總結) "$H" tray-keys "$BID" up up up return ;;
-    設定) "$H" tray-keys "$BID" up up return ;;
+    今日總結) "$H" tray-keys "$BID" up up up return || { log "改從面板 ⌘O 打開主視窗"; open_panel && key cmd+o; } ;;
+    設定) "$H" tray-keys "$BID" up up return || { log "改從面板 ⌘O 再按「設定與隱私」"; open_panel && key cmd+o && sleep 1.5 && "$H" ax-press "$BID" 設定與隱私; } ;;
     刪除最近*) "$H" tray-keys "$BID" up up up up return ;;
     忽略下一次複製) "$H" tray-keys "$BID" up up up up up return ;;
     暫停記錄) "$H" tray-keys "$BID" up up up up up up right return ;;
@@ -149,7 +149,8 @@ cat >"$OUT/work/bold.html" <<'EOF'
 <!doctype html><meta charset="utf-8"><title>pastes rich</title>
 <p id="t">這段有<b>粗體字 boldword</b>的內容 pastes-rich-text</p>
 EOF
-printf '{\\rtf1\\ansi{\\fonttbl\\f0 Helvetica;}\\f0\\fs28 這段有{\\b 粗體字 boldword}的內容 pastes-rich-text\\par}' >"$OUT/work/bold.rtf"
+# RTF 檔只能放 ASCII，中文要寫成 \uN? 跳脫，不然 TextEdit 會當成 Latin-1 讀成亂碼
+printf '{\\rtf1\\ansi{\\fonttbl\\f0 Helvetica;}\\f0\\fs28 \\u36889?\\u27573?\\u26377?{\\b \\u31895?\\u39636?\\u23383? boldword}\\u30340?\\u20839?\\u23481? pastes-rich-text\\par}' >"$OUT/work/bold.rtf"
 echo "給 Finder 複製的檔案" >"$OUT/work/finder-file.txt"
 
 # ---------- 安裝：#1 啟動、選單列、沒有 Dock 圖示；#2 沒權限時的提示 ----------

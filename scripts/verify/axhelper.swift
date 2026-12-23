@@ -132,7 +132,18 @@ let pb = NSPasteboard.general
 
 func axApp(_ bundle: String) -> AXUIElement {
     guard let a = app(bundle) else { die("\(bundle) 沒有在執行") }
-    return AXUIElementCreateApplication(a.processIdentifier)
+    let el = AXUIElementCreateApplication(a.processIdentifier)
+    // 請 WebKit 把網頁內容放進輔助使用樹（macOS 26 上沒設時 Tauri 視窗裡的網頁是空的）
+    AXUIElementSetAttributeValue(el, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    return el
+}
+
+func frameCenter(_ el: AXUIElement) -> CGPoint? {
+    guard let pv = attr(el, kAXPositionAttribute), let sv = attr(el, kAXSizeAttribute) else { return nil }
+    var p = CGPoint.zero, s = CGSize.zero
+    AXValueGetValue(pv as! AXValue, .cgPoint, &p)
+    AXValueGetValue(sv as! AXValue, .cgSize, &s)
+    return CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
 }
 
 func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
@@ -227,15 +238,20 @@ func trayMenuItems(_ a: AXUIElement) -> [AXUIElement] {
 func openTray(_ bundle: String) -> AXUIElement {
     let a = axApp(bundle)
     var item: AXUIElement = a
+    var axCenter: CGPoint?
     if let extras = attr(a, "AXExtrasMenuBar"), let first = children(extras as! AXUIElement).first {
         item = first
+        axCenter = frameCenter(first)
         AXUIElementPerformAction(first, kAXPressAction as CFString)
         for _ in 0..<15 {
             usleep(100_000)
             if !trayMenuItems(a).isEmpty { return a }
         }
+        // AXPress 沒打開選單（macOS 26）：先收掉可能半開的狀態，改用滑鼠點
+        postKey("esc")
+        usleep(200_000)
     }
-    guard let c = statusItemCenter() else { die("找不到 \(bundle) 的選單列圖示") }
+    guard let c = axCenter ?? statusItemCenter() else { die("找不到 \(bundle) 的選單列圖示") }
     click(Double(c.x), Double(c.y))
     item = a
     // 選單打開後項目才會出現在 AX 樹裡，等最多 3 秒
@@ -392,7 +408,10 @@ case "tray-keys":
     for k in rest.dropFirst() { postKey(k); usleep(150_000) }
     usleep(300_000)
 case "status-item":
-    if let c = statusItemCenter() { print("\(c.x),\(c.y)") } else { exit(8) }
+    let a = axApp(rest.first ?? "tw.maliao.pastes")
+    if let extras = attr(a, "AXExtrasMenuBar"), let first = children(extras as! AXUIElement).first, let c = frameCenter(first) {
+        print("\(c.x),\(c.y)")
+    } else if let c = statusItemCenter() { print("\(c.x),\(c.y)") } else { exit(8) }
 case "ax-focused":
     let a = axApp(rest.first ?? "tw.maliao.pastes")
     if let f = attr(a, kAXFocusedUIElementAttribute) { print(str(f as! AXUIElement, kAXValueAttribute)) }

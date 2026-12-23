@@ -274,16 +274,16 @@ case "ax-text":
     print(str(t, kAXValueAttribute))
 case "ax-bold":
     guard let t = textArea(rest.first ?? "com.apple.TextEdit") else { die("找不到文字區") }
-    let len = (attr(t, kAXNumberOfCharactersAttribute) as? Int) ?? 0
+    let len = (attr(t, "AXNumberOfCharacters") as? Int) ?? 0
     var range = CFRange(location: 0, length: len)
     let rv = AXValueCreate(.cfRange, &range)!
     var out: AnyObject?
-    AXUIElementCopyParameterizedAttributeValue(t, kAXAttributedStringForRangeParameterizedAttribute as CFString, rv, &out)
+    AXUIElementCopyParameterizedAttributeValue(t, "AXAttributedStringForRange" as CFString, rv, &out)
     guard let a = out as? NSAttributedString else { die("讀不到文字格式") }
     var fonts = Set<String>()
     a.enumerateAttributes(in: NSRange(location: 0, length: a.length)) { attrs, _, _ in
-        for (k, v) in attrs where k.rawValue == kAXFontTextAttribute as String {
-            if let d = v as? [String: Any], let name = d[kAXFontNameKey as String] as? String { fonts.insert(name) }
+        for (k, v) in attrs where k.rawValue == "AXFont" {
+            if let d = v as? [String: Any], let name = d["AXFontName"] as? String { fonts.insert(name) }
         }
     }
     print(fonts.sorted().joined(separator: ","))

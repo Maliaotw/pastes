@@ -19,10 +19,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - name: 機器資訊
         run: sw_vers; uname -m; sysctl -n machdep.cpu.brand_string; sysctl -n hw.memsize
+      - name: 先編譯驗證小工具（有錯早點知道）
+        run: swiftc -O scripts/verify/axhelper.swift -o /tmp/axhelper && /tmp/axhelper trusted
       - run: npm ci
       - name: 前端型別檢查與單元測試
         run: npm run check && npm test

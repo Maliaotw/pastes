@@ -20,8 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Intel 機器（macos-15-intel）建置和裝 Ollama 都慢很多，平常只跑 Apple Silicon；要驗 Intel 用手動觸發並勾選
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.intel && '["macos-15","macos-26","macos-15-intel"]' || '["macos-15","macos-26"]') }}
+        # Apple Silicon 機器（macos-15、macos-26）容量吃緊時可能排不到，所以 Intel（macos-15-intel）也一起跑
+        os: [macos-15, macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:

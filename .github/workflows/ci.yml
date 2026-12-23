@@ -27,7 +27,7 @@ jobs:
       - run: target/release/pastes-cli bench 100000
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

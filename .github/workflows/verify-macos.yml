@@ -41,7 +41,10 @@ jobs:
       - name: Rust 測試
         run: cargo test --workspace
       - name: 建置 App（npm run tauri build）
-        run: npm run tauri build -- --bundles app
+        # 打包 .dmg 時 Tauri 會動到 bundle/macos，所以先把 .app 複製一份給驗收用
+        run: |
+          npm run tauri build -- --bundles app
+          mkdir -p verify-app && ditto target/release/bundle/macos/pastes.app verify-app/pastes.app
       - name: 打包 .dmg（GitHub 的 Mac 機器上 hdiutil 偶爾回報 Resource busy，重試三次）
         continue-on-error: true
         run: |
@@ -85,7 +88,7 @@ jobs:
           echo "PASTES_VERIFY_MODEL=$best" >> "$GITHUB_ENV"
       - name: 實際操作驗收
         timeout-minutes: 50
-        run: LC_ALL=en_US.UTF-8 bash scripts/verify/verify-macos.sh target/release/bundle/macos/pastes.app verify-out
+        run: LC_ALL=en_US.UTF-8 bash scripts/verify/verify-macos.sh verify-app/pastes.app verify-out
       - name: 結果寫進 Summary
         if: always()
         run: |

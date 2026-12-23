@@ -4,6 +4,9 @@
 //!   pastes-cli search kubectl          搜尋（支援 app: type: date:）
 //!   pastes-cli stats                   筆數與資料大小
 //!   pastes-cli add "文字"              手動加一筆（測試用）
+//!   pastes-cli days                    有紀錄的日子與筆數
+//!   pastes-cli export [日期] [--json] [--raw]
+//!                                      匯出某一天（YYYY-MM-DD）或全部，預設 Markdown、遮蔽敏感字串
 //!   pastes-cli bench 100000            在暫存資料庫塞 N 筆並量搜尋時間
 //!
 //! 資料夾預設 ~/.pastes，可用環境變數 PASTES_HOME 或 --home 指定。
@@ -55,9 +58,31 @@ fn main() -> Result<()> {
             let r = store.record(&cap, 20 << 20)?;
             println!("{}", serde_json::to_string(&r)?);
         }
+        "days" => {
+            let store = Store::open(&home)?;
+            for d in store.days(None, 60)? {
+                println!("{}  {:>4} 筆  {:>4} 次  {}", d.date, d.count, d.copies, d.summary_status.unwrap_or_else(|| "-".into()));
+            }
+        }
+        "export" => {
+            let store = Store::open(&home)?;
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let json = words.contains(&"--json");
+            let raw = words.contains(&"--raw");
+            let day = match words.iter().find(|w| !w.starts_with("--")) {
+                Some(d) => Some(chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| anyhow::anyhow!("日期要 YYYY-MM-DD：{d}"))?),
+                None => None,
+            };
+            let x = store.export(day, raw)?;
+            if json {
+                println!("{}", pastes_core::export::to_json(&x)?);
+            } else {
+                print!("{}", pastes_core::export::to_markdown(&x));
+            }
+        }
         "bench" => bench(rest.trim().parse().unwrap_or(100_000))?,
         _ => {
-            eprintln!("用法：pastes-cli [--home 資料夾] import|search|stats|add|bench ...");
+            eprintln!("用法：pastes-cli [--home 資料夾] import|search|stats|add|days|export|bench ...");
             std::process::exit(2);
         }
     }
@@ -103,6 +128,26 @@ fn bench(n: usize) -> Result<()> {
             best = best.min(t.elapsed().as_secs_f64() * 1000.0);
         }
         println!("搜尋 {:<16} {:>4} 筆  {:>7.2} ms", format!("「{query}」"), count, best);
+    }
+    // 第二期：釘選分組（面板的釘選要 JOIN 分組排序）、時間軸
+    let g = store.create_group("RMS")?;
+    let pins: Vec<i64> = store.search(&SearchOpts { query: "kubectl".into(), limit: 20, ..Default::default() })?.iter().map(|c| c.id).collect();
+    store.reorder_pins(Some(g), &pins)?;
+    type Probe = Box<dyn Fn(&Store) -> Result<usize>>;
+    let probes: Vec<(&str, Probe)> = vec![
+        ("面板（20 筆釘選）", Box::new(|s: &Store| Ok(s.search(&SearchOpts { limit: 200, ..Default::default() })?.len()))),
+        ("時間軸 90 天", Box::new(|s: &Store| Ok(s.days(None, 90)?.len()))),
+        ("時間軸某一天", Box::new(|s: &Store| Ok(s.day_clips(chrono::Local::now().date_naive() - chrono::Duration::days(45), 500, 0)?.len()))),
+    ];
+    for (label, f) in probes {
+        let mut best = f64::MAX;
+        let mut count = 0;
+        for _ in 0..5 {
+            let t = Instant::now();
+            count = f(&store)?;
+            best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("{:<18} {:>4} 筆  {:>7.2} ms", label, count, best);
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

@@ -6,8 +6,11 @@ pub mod model;
 pub mod privacy;
 pub mod query;
 pub mod redact;
+pub mod export;
 pub mod settings;
+pub mod shot;
 pub mod store;
+pub mod timeline;
 
 pub use model::{AppInfo, Capture, ClipPayload, ClipView, ImageData, Kind};
 pub use settings::Settings;

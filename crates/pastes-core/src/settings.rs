@@ -24,6 +24,14 @@ pub struct Settings {
     pub python_path: String,
     /// 面板裡顯示的筆數。
     pub panel_limit: u32,
+    /// 記錄但不總結的 App：照常記錄、可以搜尋，但不寫進日報。比對規則和 excluded_apps 相同。
+    pub no_summary_apps: Vec<String>,
+    /// 圖片文字辨識（macOS 用內建的 Vision，不需要網路）。
+    pub ocr_enabled: bool,
+    /// 每日總結的做法：auto（先直接總結，要點帶來源編號的比例低於八成時改用 cluster）、direct、cluster（先分群再總結）。
+    pub summary_strategy: String,
+    /// 已經走完首次啟動引導。
+    pub onboarded: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +47,10 @@ impl Default for Settings {
             summary_out_dir: String::new(),
             python_path: String::new(),
             panel_limit: 200,
+            no_summary_apps: Vec::new(),
+            ocr_enabled: true,
+            summary_strategy: "auto".into(),
+            onboarded: false,
         }
     }
 }
@@ -59,6 +71,10 @@ impl Settings {
             self.summary_time = "23:50".into();
         }
         self.excluded_apps.retain(|s| !s.trim().is_empty());
+        self.no_summary_apps.retain(|s| !s.trim().is_empty());
+        if !matches!(self.summary_strategy.as_str(), "auto" | "direct" | "cluster") {
+            self.summary_strategy = "auto".into();
+        }
         self
     }
 }
@@ -79,6 +95,8 @@ mod tests {
         assert_eq!(s.retention_days, 30);
         assert_eq!(s.summary_time, "23:50");
         assert!(!s.excluded_apps.is_empty());
+        assert!(s.ocr_enabled && !s.onboarded && s.no_summary_apps.is_empty());
+        assert_eq!(s.summary_strategy, "auto");
     }
 
     #[test]

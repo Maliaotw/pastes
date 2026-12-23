@@ -267,3 +267,218 @@ fn text_with_preview_image_is_text_but_copied_image_with_url_is_image() {
     let shot = Capture { image: Some(ImageData { bytes: png(50, 30), format: "png".into() }), at_ms: now_ms(), ..Default::default() };
     assert_eq!(s.record(&shot, MB).unwrap().kind, Kind::Image);
 }
+
+// ---------- 第二期 ----------
+
+fn shot_cap(w: u32, at: i64) -> Capture {
+    Capture {
+        image: Some(ImageData { bytes: png(w, 40), format: "png".into() }),
+        types: vec!["public.png".into()],
+        source: AppInfo { bundle_id: Some("com.example.figma".into()), name: Some("Figma".into()) },
+        at_ms: at,
+        screenshot_hint: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn migrates_v1_database() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        // 模擬第一期的資料庫：沒有第二期的欄位，版本 1
+        let conn = rusqlite::Connection::open(d.path().join("pastes.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE clips (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT, masked TEXT, redact_label TEXT, hash TEXT NOT NULL,
+               source_app TEXT, source_bundle TEXT, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, copy_count INTEGER NOT NULL DEFAULT 1,
+               pinned INTEGER NOT NULL DEFAULT 0, pin_sort REAL, redacted INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0,
+               keep INTEGER NOT NULL DEFAULT 0, UNIQUE(kind, hash));
+             INSERT INTO clips(kind, text, hash, first_seen, last_seen, pinned, pin_sort) VALUES('text', '舊的釘選', 'h1', 1, 1, 1, 1);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let s = Store::open(d.path()).unwrap();
+    let v: i64 = s.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(v, 2);
+    let pins = s.pinned_all().unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].pin_slot, Some(1));
+    assert_eq!(pins[0].pin_group, None);
+    assert!(!pins[0].shot);
+    // 再開一次不會出錯（欄位已經存在）
+    drop(s);
+    Store::open(d.path()).unwrap();
+}
+
+#[test]
+fn screenshot_flag_and_filter() {
+    let (_d, mut s) = store();
+    let t = now_ms();
+    let a = s.record(&shot_cap(60, t), MB).unwrap();
+    let mut plain = shot_cap(70, t + 1);
+    plain.screenshot_hint = false;
+    let b = s.record(&plain, MB).unwrap();
+    s.record(&text("一段文字", "Notes", t + 2), MB).unwrap();
+    let shots = |s: &Store, q: &str, shot: bool| -> Vec<i64> {
+        s.search(&SearchOpts { query: q.into(), kind: shot.then_some(Kind::Image), shot, limit: 50, offset: 0 }).unwrap().iter().map(|c| c.id).collect()
+    };
+    assert_eq!(shots(&s, "", true), vec![a.id]);
+    assert_eq!(shots(&s, "type:shot", false), vec![a.id]);
+    assert_eq!(shots(&s, "type:img", false).len(), 2);
+    assert!(s.get(a.id).unwrap().unwrap().shot);
+    // 手動改標記
+    s.set_shot(b.id, true).unwrap();
+    assert_eq!(shots(&s, "", true).len(), 2);
+    s.set_shot(a.id, false).unwrap();
+    assert_eq!(shots(&s, "", true), vec![b.id]);
+    let txt = s.search(&SearchOpts { query: "一段".into(), limit: 5, ..Default::default() }).unwrap();
+    assert!(s.set_shot(txt[0].id, true).is_err(), "文字不能標成截圖");
+}
+
+#[test]
+fn ocr_queue_search_and_redaction() {
+    let (_d, mut s) = store();
+    let t = now_ms();
+    let a = s.record(&shot_cap(60, t), MB).unwrap();
+    let b = s.record(&shot_cap(80, t + 1), MB).unwrap();
+    // 只留縮圖（超過大小上限）的圖片不辨識
+    let c = s.record(&shot_cap(90, t + 2), 10).unwrap();
+    assert!(c.note.is_some());
+    assert_eq!(s.ocr_backlog().unwrap(), 3);
+    let jobs = s.ocr_pending(10).unwrap();
+    assert_eq!(jobs.iter().map(|j| j.id).collect::<Vec<_>>(), vec![b.id, a.id], "新的先做，沒有原圖的跳過");
+    assert_eq!(s.get(c.id).unwrap().unwrap().ocr_status.as_deref(), Some("skipped"));
+    s.set_ocr(a.id, Some("ValidationError: field required\npassword=hunter22"), "done").unwrap();
+    s.set_ocr(b.id, Some("   "), "done").unwrap();
+    assert_eq!(s.ocr_backlog().unwrap(), 0);
+    let va = s.get(a.id).unwrap().unwrap();
+    assert_eq!(va.ocr_status.as_deref(), Some("done"));
+    assert!(va.ocr_redacted);
+    assert!(va.ocr.as_deref().unwrap().contains("ValidationError"));
+    assert!(!va.ocr.as_deref().unwrap().contains("hunter22"), "預覽顯示遮蔽後的文字");
+    assert_eq!(s.get(b.id).unwrap().unwrap().ocr_status.as_deref(), Some("empty"));
+    // 圖中的字搜得到，敏感字串搜不到
+    assert_eq!(s.search(&SearchOpts { query: "ValidationError".into(), limit: 5, ..Default::default() }).unwrap().len(), 1);
+    assert_eq!(s.search(&SearchOpts { query: "欄位 field".into(), limit: 5, ..Default::default() }).unwrap().len(), 0);
+    assert_eq!(s.search(&SearchOpts { query: "field".into(), limit: 5, ..Default::default() }).unwrap().len(), 1);
+    assert!(s.search(&SearchOpts { query: "hunter22".into(), limit: 5, ..Default::default() }).unwrap().is_empty());
+    assert!(s.reveal_ocr(a.id).unwrap().unwrap().contains("hunter22"));
+    // 重新辨識
+    assert_eq!(s.reset_ocr(true).unwrap(), 1, "只重設 skipped/failed");
+    assert_eq!(s.reset_ocr(false).unwrap(), 2, "c 已經重設過，剩 a、b");
+    assert!(s.search(&SearchOpts { query: "ValidationError".into(), limit: 5, ..Default::default() }).unwrap().is_empty());
+}
+
+#[test]
+fn pin_groups_order_slots() {
+    let (_d, mut s) = store();
+    let t = now_ms();
+    let ids: Vec<i64> = (0..5).map(|i| s.record(&text(&format!("片段 {i}"), "Notes", t + i), MB).unwrap().id).collect();
+    for id in &ids {
+        s.set_pinned(*id, true).unwrap();
+    }
+    let rms = s.create_group("RMS").unwrap();
+    let reply = s.create_group("常用回覆").unwrap();
+    assert!(s.create_group("RMS").is_err(), "名稱不能重複");
+    assert!(s.create_group("  ").is_err());
+    // 片段 3、片段 1 進 RMS；片段 4 進常用回覆
+    s.reorder_pins(Some(rms), &[ids[3], ids[1]]).unwrap();
+    s.reorder_pins(Some(reply), &[ids[4]]).unwrap();
+    let order = |s: &Store| s.pinned_all().unwrap().iter().map(|c| (c.title.clone(), c.pin_slot)).collect::<Vec<_>>();
+    assert_eq!(
+        order(&s),
+        vec![("片段 0".into(), Some(1)), ("片段 2".into(), Some(2)), ("片段 3".into(), Some(3)), ("片段 1".into(), Some(4)), ("片段 4".into(), Some(5))]
+    );
+    assert_eq!(s.pinned_slot(3).unwrap(), Some(ids[3]));
+    // 分組排序對調：常用回覆移到 RMS 前面
+    s.reorder_groups(&[reply, rms]).unwrap();
+    assert_eq!(order(&s)[2].0, "片段 4");
+    assert_eq!(s.pinned_slot(3).unwrap(), Some(ids[4]));
+    let groups = s.groups().unwrap();
+    assert_eq!(groups.iter().map(|g| (g.name.as_str(), g.count)).collect::<Vec<_>>(), vec![("常用回覆", 1), ("RMS", 2)]);
+    // 面板搜尋：釘選的照同一個順序排在最前面，帶分組名稱
+    let all = s.search(&SearchOpts { limit: 50, ..Default::default() }).unwrap();
+    assert_eq!(all[2].pin_group_name.as_deref(), Some("常用回覆"));
+    s.rename_group(rms, "RMS 指令").unwrap();
+    assert!(s.rename_group(rms, "常用回覆").is_err());
+    // 刪除分組：釘選保留，移到未分組的最後
+    s.delete_group(reply).unwrap();
+    let after = order(&s);
+    assert_eq!(after.len(), 5);
+    assert_eq!(after[2].0, "片段 4");
+    assert_eq!(s.get(ids[4]).unwrap().unwrap().pin_group, None);
+    // 取消釘選會離開分組；再釘選回到未分組
+    s.set_pinned(ids[3], false).unwrap();
+    s.set_pinned(ids[3], true).unwrap();
+    assert_eq!(s.get(ids[3]).unwrap().unwrap().pin_group, None);
+    assert!(s.reorder_pins(Some(9999), &[ids[0]]).is_err());
+}
+
+#[test]
+fn timeline_days_and_entries() {
+    let (_d, mut s) = store();
+    let today = chrono::Local::now().date_naive();
+    let (t0, _) = crate::store::local_day_range(today);
+    let (y0, _) = crate::store::local_day_range(today - chrono::Duration::days(1));
+    let (old, _) = crate::store::local_day_range(today - chrono::Duration::days(30));
+    s.record(&text("三十天前的", "Notes", old + 3_600_000), MB).unwrap();
+    s.record(&text("昨天的指令 kubectl", "iTerm2", y0 + 3_600_000), MB).unwrap();
+    s.record(&text("昨天的指令 kubectl", "iTerm2", t0 + 3_600_000), MB).unwrap();
+    s.record(&text("昨天的指令 kubectl", "iTerm2", t0 + 7_200_000), MB).unwrap();
+    s.record(&text("今天的", "Slack", t0 + 5_000_000), MB).unwrap();
+    s.put_summary(&SummaryRow { date: today.to_string(), model: None, path: Some("/tmp/x.md".into()), created_at: None, clip_count: Some(2), status: "ok".into(), message: None }).unwrap();
+    let days = s.days(None, 10).unwrap();
+    assert_eq!(days.iter().map(|d| (d.date.clone(), d.count, d.copies)).collect::<Vec<_>>(), vec![
+        (today.to_string(), 2, 3),
+        ((today - chrono::Duration::days(1)).to_string(), 1, 1),
+        ((today - chrono::Duration::days(30)).to_string(), 1, 1),
+    ]);
+    assert_eq!(days[0].summary_status.as_deref(), Some("ok"));
+    // 翻頁：從昨天往前
+    let older = s.days(Some(today - chrono::Duration::days(1)), 10).unwrap();
+    assert_eq!(older.len(), 1);
+    let entries = s.day_clips(today, 50, 0).unwrap();
+    assert_eq!(entries.iter().map(|e| (e.clip.title.clone(), e.times)).collect::<Vec<_>>(), vec![("昨天的指令 kubectl".into(), 2), ("今天的".into(), 1)]);
+    assert_eq!(entries[0].at, t0 + 7_200_000);
+    assert_eq!(s.day_clips(today - chrono::Duration::days(30), 50, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn export_markdown_and_json() {
+    let (_d, mut s) = store();
+    let today = chrono::Local::now().date_naive();
+    let (t0, _) = crate::store::local_day_range(today);
+    s.record(&text("OPENAI_API_KEY=sk-proj-abcdefghijklmnop1234", "VS Code", t0 + 1000), MB).unwrap();
+    s.record(&text("SELECT 1;\n-- ``` 內容有反引號", "DataGrip", t0 + 2000), MB).unwrap();
+    let img = s.record(&shot_cap(60, t0 + 3000), MB).unwrap();
+    s.set_ocr(img.id, Some("畫面上的錯誤訊息"), "done").unwrap();
+    s.record(&text("前天的", "Notes", t0 - 2 * 86_400_000), MB).unwrap();
+    let x = s.export(Some(today), false).unwrap();
+    assert_eq!(x.items.len(), 3);
+    let md = crate::export::to_markdown(&x);
+    assert!(md.contains("# pastes 匯出："));
+    assert!(!md.contains("abcdefghijklmnop1234"), "預設遮蔽：{md}");
+    assert!(md.contains("````"), "內容有 ``` 時圍欄要更長");
+    assert!(md.contains("截圖") && md.contains("畫面上的錯誤訊息"));
+    let raw = s.export(Some(today), true).unwrap();
+    assert!(crate::export::to_json(&raw).unwrap().contains("abcdefghijklmnop1234"));
+    let all = s.export(None, false).unwrap();
+    assert_eq!(all.items.len(), 4);
+    assert!(crate::export::to_markdown(&all).matches("\n## ").count() >= 2, "全部匯出依日期分段");
+    let v: serde_json::Value = serde_json::from_str(&crate::export::to_json(&all).unwrap()).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn settings_roundtrip_phase2_fields() {
+    let (_d, s) = store();
+    let mut st = s.settings().unwrap();
+    st.no_summary_apps = vec!["LINE".into(), " ".into()];
+    st.summary_strategy = "nope".into();
+    st.onboarded = true;
+    let saved = s.save_settings(&st).unwrap();
+    assert_eq!(saved.no_summary_apps, vec!["LINE".to_string()]);
+    assert_eq!(saved.summary_strategy, "auto");
+    assert!(s.settings().unwrap().onboarded);
+    let _ = Settings::default();
+}

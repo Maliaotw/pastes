@@ -8,6 +8,8 @@ pub struct Query {
     pub terms: Vec<String>,
     pub app: Option<String>,
     pub kind: Option<Kind>,
+    /// type:shot，只看截圖（kind 同時是 Image）。
+    pub shot: bool,
     /// [start, end) 毫秒時間戳
     pub range: Option<(i64, i64)>,
 }
@@ -22,6 +24,11 @@ pub fn parse_kind(s: &str) -> Option<Kind> {
         "color" | "顏色" => Kind::Color,
         _ => return None,
     })
+}
+
+/// type:shot 的各種寫法。
+pub fn is_shot_word(s: &str) -> bool {
+    matches!(s.to_lowercase().as_str(), "shot" | "screenshot" | "截圖")
 }
 
 fn day_range(d: NaiveDate) -> Option<(i64, i64)> {
@@ -69,6 +76,11 @@ pub fn parse_at(input: &str, today: NaiveDate) -> Query {
                 continue;
             }
         } else if let Some(v) = lower.strip_prefix("type:") {
+            if is_shot_word(v) {
+                q.kind = Some(Kind::Image);
+                q.shot = true;
+                continue;
+            }
             if let Some(k) = parse_kind(v) {
                 q.kind = Some(k);
                 continue;
@@ -99,6 +111,11 @@ mod tests {
         assert_eq!(q.kind, Some(Kind::Image));
         assert_eq!(q.terms, vec!["錯誤", "field"]);
         assert!(q.range.is_none());
+        assert!(!q.shot);
+        let q = parse_at("type:shot 錯誤", today());
+        assert_eq!(q.kind, Some(Kind::Image));
+        assert!(q.shot);
+        assert!(parse_at("type:截圖", today()).shot);
     }
 
     #[test]

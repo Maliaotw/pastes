@@ -73,6 +73,9 @@ pub struct Capture {
     pub source: AppInfo,
     /// 毫秒時間戳（UTC）。
     pub at_ms: i64,
+    /// 擷取端判斷「這時候系統截圖程式正在執行」，例如 macOS 的 screencaptureui。
+    /// 只是線索，最後由 shot::is_screenshot 決定。
+    pub screenshot_hint: bool,
 }
 
 impl Capture {
@@ -116,6 +119,16 @@ pub struct ClipView {
     pub image: Option<ImageView>,
     pub files: Vec<String>,
     pub has_rich: bool,
+    /// 系統截圖（圖片的一種）。可以手動改標記。
+    pub shot: bool,
+    /// 圖片辨識出的文字；含敏感字串時已遮蔽，原文用 reveal_ocr 拿。
+    pub ocr: Option<String>,
+    pub ocr_redacted: bool,
+    /// 圖片文字辨識的狀態：None 表示還沒辨識，done、empty（沒有字）、failed、skipped（沒有原圖或關閉了）。
+    pub ocr_status: Option<String>,
+    /// 釘選分組；None 表示未分組。
+    pub pin_group: Option<i64>,
+    pub pin_group_name: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]

@@ -13,7 +13,7 @@ on:
         default: false
 concurrency:
   group: verify-macos-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -65,6 +65,16 @@ jobs:
           (ollama serve > verify-out/ollama.log 2>&1 &)
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
           ollama pull qwen2.5:0.5b
+          # CI 虛擬機沒有真的 GPU：另做一個強制用 CPU 的版本，兩個都量一次生成時間，挑快的給驗收用
+          printf 'FROM qwen2.5:0.5b\nPARAMETER num_gpu 0\n' > /tmp/Modelfile && ollama create pastes-ci-cpu -f /tmp/Modelfile
+          best=qwen2.5:0.5b; bestt=99999
+          for m in qwen2.5:0.5b pastes-ci-cpu; do
+            t0=$(date +%s)
+            curl -s -m 240 http://127.0.0.1:11434/api/generate -d "{\"model\":\"$m\",\"prompt\":\"用一句話介紹剪貼簿\",\"stream\":false,\"options\":{\"num_predict\":40,\"num_ctx\":16384}}" | head -c 300; echo
+            t=$(( $(date +%s) - t0 )); echo "模型 $m 生成 40 字：${t} 秒" | tee -a verify-out/ollama-bench.txt
+            [ "$t" -lt "$bestt" ] && best=$m && bestt=$t
+          done
+          echo "PASTES_VERIFY_MODEL=$best" >> "$GITHUB_ENV"
       - name: 實際操作驗收
         timeout-minutes: 50
         run: LC_ALL=en_US.UTF-8 bash scripts/verify/verify-macos.sh target/release/bundle/macos/pastes.app verify-out

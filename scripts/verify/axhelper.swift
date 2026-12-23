@@ -214,6 +214,15 @@ func menuItems(_ menu: AXUIElement) -> [AXUIElement] {
     return items
 }
 
+/// 選單列圖示打開的選單裡的項目。不能從整個 App 找：App 自己的主選單（蘋果選單、編輯…）也在 AX 樹裡。
+/// 打開的狀態列選單掛在 AXExtrasMenuBar 底下，或是 App 底下直接的 AXMenu。
+func trayMenuItems(_ a: AXUIElement) -> [AXUIElement] {
+    var items: [AXUIElement] = []
+    if let extras = attr(a, "AXExtrasMenuBar") { items += menuItems(extras as! AXUIElement) }
+    for c in children(a) where str(c, kAXRoleAttribute) == kAXMenuRole as String { items += menuItems(c) }
+    return items
+}
+
 /// 打開選單列選單。先用 AX 按圖示，打不開就用滑鼠點圖示的位置。回傳之後要在裡面找選單項目的元素。
 func openTray(_ bundle: String) -> AXUIElement {
     let a = axApp(bundle)
@@ -223,7 +232,7 @@ func openTray(_ bundle: String) -> AXUIElement {
         AXUIElementPerformAction(first, kAXPressAction as CFString)
         for _ in 0..<15 {
             usleep(100_000)
-            if !menuItems(a).isEmpty { return a }
+            if !trayMenuItems(a).isEmpty { return a }
         }
     }
     guard let c = statusItemCenter() else { die("找不到 \(bundle) 的選單列圖示") }
@@ -232,9 +241,10 @@ func openTray(_ bundle: String) -> AXUIElement {
     // 選單打開後項目才會出現在 AX 樹裡，等最多 3 秒
     for _ in 0..<30 {
         usleep(100_000)
-        if !menuItems(item).isEmpty { break }
+        if !trayMenuItems(a).isEmpty { break }
     }
-    return item
+    _ = item
+    return a
 }
 
 func dump(_ el: AXUIElement, _ depth: Int = 0) {
@@ -349,6 +359,10 @@ case "ax-dump":
             return false
         }
     }
+case "is-fullscreen":
+    let a = axApp(rest.first ?? "com.apple.TextEdit")
+    guard let w = attr(a, kAXFocusedWindowAttribute) else { die("沒有前景視窗") }
+    print(((attr(w as! AXUIElement, "AXFullScreen") as? Bool) ?? false) ? "yes" : "no")
 case "ax-fullscreen":
     let a = axApp(rest.first ?? "com.apple.TextEdit")
     guard let w = attr(a, kAXFocusedWindowAttribute) else { die("沒有前景視窗") }
@@ -404,17 +418,19 @@ case "dismiss-prompts":
     print("\(n)")
 case "tray-titles":
     let item = openTray(rest.first ?? "tw.maliao.pastes")
-    for m in menuItems(item) { print(str(m, kAXTitleAttribute)) }
+    for m in trayMenuItems(item) { print(str(m, kAXTitleAttribute)) }
     postKey("esc")
 case "tray":
     // tray <bundle> <第一層標題> [<子選單標題>]；標題用「包含」比對
     let item = openTray(rest[0])
     var scope: AXUIElement = item
-    if rest.count > 1 && menuItems(item).isEmpty { postKey("esc"); exit(7) }
+    if rest.count > 1 && trayMenuItems(item).isEmpty { postKey("esc"); exit(7) }
     for (i, want) in rest.dropFirst().enumerated() {
-        guard let m = menuItems(scope).first(where: { str($0, kAXTitleAttribute).contains(want) }) else {
+        let pool = i == 0 ? trayMenuItems(scope) : menuItems(scope)
+        guard let m = pool.first(where: { str($0, kAXTitleAttribute).contains(want) }) else {
             postKey("esc")
-            die("選單裡找不到「\(want)」，有：\(menuItems(scope).map { str($0, kAXTitleAttribute) })")
+            FileHandle.standardError.write("選單裡找不到「\(want)」，有：\(pool.map { str($0, kAXTitleAttribute) })\n".data(using: .utf8)!)
+            exit(7)
         }
         let isLast = i == rest.count - 2
         if isLast {

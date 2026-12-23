@@ -8,7 +8,9 @@ use super::Frontmost;
 use anyhow::{anyhow, Result};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSRunningApplication, NSWindow, NSWindowCollectionBehavior, NSWorkspace};
+use objc2::{ClassType, MainThreadOnly};
+use objc2_app_kit::{NSApplicationActivationOptions, NSPanel, NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSResponder, NSRunningApplication, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace};
+use objc2_foundation::NSObject;
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
 use pastes_core::{AppInfo, Capture, ClipPayload, ImageData};
 use std::ffi::c_void;
@@ -170,23 +172,65 @@ pub fn activate(pid: i32) {
 
 /// 讓快速面板也能出現在全螢幕 App 的畫面上。
 ///
-/// Tauri 的 `visibleOnAllWorkspaces` 只設 CanJoinAllSpaces；全螢幕 App 自己佔一個 Space，
-/// 沒有 FullScreenAuxiliary 的視窗不會畫在那個 Space 上（tauri-apps/tauri#9557）。
+/// 全螢幕 App 佔自己的 Space。Tauri 的 `visibleOnAllWorkspaces` 只設 CanJoinAllSpaces，加上
+/// FullScreenAuxiliary 後 CI 量到面板 visible、也成了 key window，但 isOnActiveSpace 仍是 false
+/// （被放在別的 Space，tauri-apps/tauri#9557）。alwaysOnTop 給的 NSFloatingWindowLevel 也比全螢幕內容低。
+///
+/// `PASTES_PANEL_MODE` 可選做法（驗證腳本用來比較）：
+/// - `join`：CanJoinAllSpaces + FullScreenAuxiliary
+/// - `move`：MoveToActiveSpace + FullScreenAuxiliary（叫出時移到目前的 Space）
+/// - `panel`（預設）：`move` 再把視窗換成 non-activating NSPanel，Spotlight、Raycast、Maccy 都是這種視窗
+///
+/// 層級一律設成 kCGScreenSaverWindowLevel（1000）。面板失焦就收起，不會一直蓋住別的東西。
 /// 必須在主執行緒呼叫（Tauri 的 setup 就是）。
-/// 視窗層級也要提高：alwaysOnTop 給的 NSFloatingWindowLevel 會被畫在全螢幕內容底下，
-/// 所以用 kCGScreenSaverWindowLevel（1000）。面板失焦就收起，不會一直蓋住別的東西。
 pub fn prepare_panel(win: &tauri::WebviewWindow) {
     let ptr = match win.ns_window() {
         Ok(p) if !p.is_null() => p,
         Ok(_) => return eprintln!("[pastes] 面板沒有 NSWindow，全螢幕 App 上可能叫不出來"),
         Err(e) => return eprintln!("[pastes] 取不到面板的 NSWindow（{e}），全螢幕 App 上可能叫不出來"),
     };
-    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
-    let behavior = unsafe { ns.collectionBehavior() } | NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary;
-    unsafe {
-        ns.setCollectionBehavior(behavior);
-        ns.setLevel(K_CG_SCREEN_SAVER_WINDOW_LEVEL);
+    let mode = std::env::var("PASTES_PANEL_MODE").unwrap_or_else(|_| "panel".into());
+    if mode == "panel" {
+        let cls = PastesPanel::class();
+        unsafe { object_setClass(ptr, (cls as *const objc2::runtime::AnyClass).cast()) };
     }
+    let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
+    let base = unsafe { ns.collectionBehavior() } & !(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::MoveToActiveSpace);
+    let space = if mode == "join" { NSWindowCollectionBehavior::CanJoinAllSpaces } else { NSWindowCollectionBehavior::MoveToActiveSpace };
+    unsafe {
+        ns.setCollectionBehavior(base | space | NSWindowCollectionBehavior::FullScreenAuxiliary);
+        ns.setLevel(K_CG_SCREEN_SAVER_WINDOW_LEVEL);
+        if mode == "panel" {
+            ns.setStyleMask(ns.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        }
+    }
+    eprintln!("[pastes] 面板模式 {mode}");
+}
+
+objc2::define_class!(
+    // SAFETY：只覆寫兩個不碰實例變數的方法，沒有 Drop。
+    #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PastesPanel"]
+    struct PastesPanel;
+
+    impl PastesPanel {
+        /// 沒有標題列的 NSPanel 預設不能成為 key window，那樣打不了字。
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+#[link(name = "objc", kind = "dylib")]
+extern "C" {
+    fn object_setClass(obj: *mut c_void, cls: *const c_void) -> *const c_void;
 }
 
 const K_CG_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;

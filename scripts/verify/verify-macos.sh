@@ -87,7 +87,7 @@ te_front() { open -a TextEdit "$OUT/work/target.rtfd"; for _ in $(seq 1 20); do 
 te_clear() { te_front && key cmd+a && key delete; }
 te_text() { "$H" ax-text "$TE" 2>>"$LOG"; }
 start_app() {
-  open -a "$APP" --env PASTES_DEBUG_PANEL=1 --stdout "$OUT/app.log" --stderr "$OUT/app.err"
+  open -a "$APP" --env PASTES_DEBUG_PANEL=1 ${PANEL_MODE:+--env PASTES_PANEL_MODE=$PANEL_MODE} --stdout "$OUT/app.log" --stderr "$OUT/app.err"
   for _ in $(seq 1 60); do pgrep -x pastes >/dev/null && break; sleep 0.25; done
   sleep 3
 }
@@ -317,14 +317,28 @@ te_front; open_panel; typ zzz; key esc; s1=$("$H" panel); shot 15-esc-once
 key esc; panel_wait hidden; s2=$("$H" panel); sleep 0.5; f=$("$H" frontmost)
 if [ "$s1" = shown ] && [ "$s2" = hidden ] && [ "$f" = "$TE" ]; then pass 15 "第一次 Esc 清空搜尋、面板還在；第二次收起，焦點回到 TextEdit"; else fail 15 "第一次後 ${s1}，第二次後 ${s2}，前景 $f"; fi
 
+# 三種面板做法各試一次（App 預設是 panel；join、move 是比較用），每種都重開 App
 te_front
 "$H" ax-fullscreen "$TE" 2>>"$LOG" || key ctrl+cmd+f
 sleep 3
 if [ "$("$H" is-fullscreen "$TE" 2>>"$LOG")" = yes ]; then
-  : >>"$OUT/app.err"; mark=$(wc -l <"$OUT/app.err")
-  key shift+cmd+v; sleep 1.2; fs=$("$H" panel); shot 16-fullscreen; log "全螢幕時面板的狀態：$(tail -n +$((mark+1)) "$OUT/app.err" | tr '\n' ' ')"; log "全螢幕時 pastes 的視窗：$("$H" windows pastes | tr '\n' ' ')"
-  key esc; key esc; sleep 0.5; key ctrl+cmd+f; sleep 3
-  if [ "$fs" = shown ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面（截圖 16）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（可能是 tauri #9557）"; fi
+  fs_ok=""; fs_note=""
+  for PANEL_MODE in join move panel; do
+    stop_app; start_app; sleep 1
+    front_app "$TE"; sleep 1
+    : >>"$OUT/app.err"; mark=$(wc -l <"$OUT/app.err")
+    key shift+cmd+v; sleep 1.2; fs=$("$H" panel); shot "16-fullscreen-$PANEL_MODE"
+    typ fullscreen-typing; typed_now=$("$H" ax-focused "$BID" 2>/dev/null)
+    st=$(tail -n +$((mark+1)) "$OUT/app.err" | grep -E '面板' | tr '\n' ' ')
+    log "全螢幕・$PANEL_MODE：畫面上=$fs 輸入框=「$typed_now」狀態：$st"
+    fs_note="$fs_note $PANEL_MODE=$fs"
+    [ "$fs" = shown ] && [ "$PANEL_MODE" = panel ] && fs_ok=yes
+    key esc; key esc; sleep 0.6
+  done
+  unset PANEL_MODE
+  stop_app; start_app
+  front_app "$TE"; sleep 0.5; key ctrl+cmd+f; sleep 3
+  if [ "$fs_ok" = yes ]; then pass 16 "TextEdit 全螢幕時 ⇧⌘V，面板出現在同一個畫面（App 預設的 non-activating 面板，截圖 16-fullscreen-panel；比較：$fs_note）"; else fail 16 "TextEdit 全螢幕時面板沒有出現在畫面上（$fs_note）"; fi
 else shot 16-no-fullscreen; fail 16 "沒辦法把 TextEdit 切成全螢幕（AX 與 ⌃⌘F 都試過）"; fi
 
 # ---------- 隱私：#18 到 #22 ----------
@@ -347,7 +361,7 @@ printf 'password=abc12345' | pbcopy; pid_=$(wait_clip 'password=abc12345')
 [ -z "$pid_" ] && log "password 那筆沒記錄：前景 $("$H" frontmost)；最近三筆 $(sql "select id||':'||coalesce(text,'')||':'||coalesce(source_app,'') from clips order by last_seen desc limit 3" | tr '\n' ' ')"
 red=$(col "${pid_:-0}" redacted); msk=$(col "${pid_:-0}" masked)
 hits=$("$CLI" search abc12345 2>/dev/null | grep -c . )
-te_front; open_panel; typ password; sleep 0.5; shot 19-masked
+te_front; open_panel; sleep 0.5; shot 19-masked  # 遮蔽後的內容搜不到，剛複製的那筆會排第一個、已選取
 "$H" ax-press "$BID" 顯示原文 2>>"$LOG"; sleep 0.6
 shown=$("$H" ax-find "$BID" abc12345 2>>"$LOG"); shot 19b-revealed
 key esc; key esc; panel_wait hidden

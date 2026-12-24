@@ -5,11 +5,11 @@ use crate::state::{AppState, PAUSE_FOREVER};
 use pastes_core::store::now_ms;
 use pastes_core::SearchOpts;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-const TRAY_ID: &str = "pastes";
+pub(crate) const TRAY_ID: &str = "pastes";
 
 fn icon(paused: bool) -> Image<'static> {
     let bytes: &'static [u8] = if paused { include_bytes!("../icons/tray-paused.png") } else { include_bytes!("../icons/tray.png") };
@@ -89,6 +89,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, bool, String)> {
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "panel", format!("打開快速面板　{hotkey}"), true, None::<&str>)?)?;
     menu.append(pause_menu.as_ref())?;
+    menu.append(&MenuItem::with_id(app, "capture", "框選截圖", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "pin_clipboard", "把剪貼簿釘到螢幕", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "ignore", "忽略下一次複製", !paused, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "delete15", "刪除最近 15 分鐘", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -98,6 +100,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, bool, String)> {
     let pins_open = state.rt().pins.len();
     if pins_open > 0 {
         menu.append(&MenuItem::with_id(app, "unpin_all", format!("關閉所有釘圖（{pins_open} 張）"), true, None::<&str>)?)?;
+    }
+    let through = state.rt().pins_click_through;
+    if pins_open > 0 || through {
+        menu.append(&CheckMenuItem::with_id(app, "click_through", "釘圖讓滑鼠穿透", true, through, None::<&str>)?)?;
     }
     menu.append(&MenuItem::with_id(app, "settings", "設定…", true, Some("CmdOrCtrl+,"))?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -130,10 +136,15 @@ pub fn refresh(app: &AppHandle) {
     });
 }
 
-fn on_menu(app: &AppHandle, id: &str) {
+pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     let state = app.state::<AppState>();
     match id {
         "panel" => crate::toggle_panel(app),
+        "capture" => {
+            if let Err(e) = crate::capture::start(app) {
+                eprintln!("[pastes] 框選截圖：{e}");
+            }
+        }
         "resume" => apply_pause(app, 0),
         "ignore" => {
             state.rt().ignore_next = true;
@@ -149,7 +160,21 @@ fn on_menu(app: &AppHandle, id: &str) {
         "timeline" => show_main(app, "timeline"),
         "pins" => show_main(app, "pins"),
         "unpin_all" => crate::pin::close_all(app),
-        "quit" => app.exit(0),
+        "pin_clipboard" => {
+            if let Err(e) = crate::pin::pin_clipboard(app) {
+                eprintln!("[pastes] 釘剪貼簿：{e}");
+            }
+        }
+        "click_through" => {
+            let on = !state.rt().pins_click_through;
+            crate::pin::set_click_through(app, on);
+        }
+        "quit" => {
+            // 先把開著的釘圖存好，之後關視窗的事件就不再存
+            crate::pin::save(app);
+            state.rt().quitting = true;
+            app.exit(0)
+        }
         _ => {
             if let Some(m) = id.strip_prefix("pause:") {
                 if let Ok(m) = m.parse::<i64>() {

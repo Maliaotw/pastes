@@ -29,3 +29,16 @@ pub fn float_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, level: isi
     #[cfg(not(target_os = "macos"))]
     let _ = (win, level);
 }
+
+/// 視窗整體透明度（0.2～1）。macOS 用 NSWindow.alphaValue，連陰影一起變淡；其他系統不支援。必須在主執行緒呼叫。
+pub fn set_alpha<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, alpha: f64) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = win.ns_window() {
+        if !ptr.is_null() {
+            let w: &objc2_app_kit::NSWindow = unsafe { &*(ptr as *const objc2_app_kit::NSWindow) };
+            w.setAlphaValue(alpha.clamp(0.2, 1.0));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (win, alpha);
+}

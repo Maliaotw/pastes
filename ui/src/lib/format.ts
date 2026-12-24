@@ -43,7 +43,7 @@ export function hotkeyLabel(hk: string): string {
   return mods.join("") + key.toUpperCase();
 }
 
-/** 把鍵盤事件轉成 Tauri 快捷鍵字串（設定頁錄快捷鍵用）。單按修飾鍵或沒有修飾鍵時回傳 null。 */
+/** 把鍵盤事件轉成 Tauri 快捷鍵字串（設定頁錄快捷鍵用）。單按修飾鍵、或沒有修飾鍵（F 鍵除外）時回傳 null。 */
 export function eventToHotkey(e: { key: string; code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): string | null {
   if (["Meta", "Shift", "Alt", "Control"].includes(e.key)) return null;
   const mods: string[] = [];
@@ -51,8 +51,10 @@ export function eventToHotkey(e: { key: string; code: string; metaKey: boolean; 
   if (e.altKey) mods.push("Alt");
   if (e.shiftKey) mods.push("Shift");
   if (e.metaKey) mods.push("CommandOrControl");
-  if (!mods.length || (mods.length === 1 && mods[0] === "Shift")) return null;
   let key = e.code;
+  // F1～F20 可以單按（例如 F3 釘剪貼簿）；其他鍵至少要一個 ⌘、⌥ 或 ⌃
+  if (/^F\d{1,2}$/.test(key) && !mods.length) return key;
+  if (!mods.length || (mods.length === 1 && mods[0] === "Shift")) return null;
   if (/^Key[A-Z]$/.test(key)) key = key.slice(3);
   else if (/^Digit\d$/.test(key)) key = key.slice(5);
   return [...mods, key].join("+");

@@ -29,8 +29,14 @@ fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
+/// 平常是系統剪貼簿。驗證時設 `PASTES_PASTEBOARD=<名稱>` 改用具名的剪貼簿：
+/// 測試寫入的內容不會蓋掉使用者的剪貼簿，也不會被使用者正在用的 pastes 記錄。
 fn pasteboard() -> Retained<NSPasteboard> {
-    unsafe { NSPasteboard::generalPasteboard() }
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match NAME.get_or_init(|| std::env::var("PASTES_PASTEBOARD").ok().filter(|s| !s.is_empty())) {
+        Some(name) => unsafe { NSPasteboard::pasteboardWithName(&ns(name)) },
+        None => unsafe { NSPasteboard::generalPasteboard() },
+    }
 }
 
 pub fn change_count() -> i64 {
@@ -93,7 +99,35 @@ pub fn read_capture() -> Capture {
             cap.rtf = data_for(&pb, T_RTF);
         }
     }
+    cap.raw = read_raw(&pb);
     cap
+}
+
+/// 剪貼簿原樣：每個項目的每種格式。Excel 一次複製很大的範圍時，讀所有格式會逼它當場產生，
+/// 可能要好幾秒，所以量時間，超過 1 秒記在 log。
+fn read_raw(pb: &NSPasteboard) -> Vec<Vec<(String, Vec<u8>)>> {
+    let t0 = std::time::Instant::now();
+    let mut out = Vec::new();
+    let Some(items) = (unsafe { pb.pasteboardItems() }) else { return out };
+    for item in items.iter() {
+        let mut formats = Vec::new();
+        for ty in unsafe { item.types() }.iter() {
+            let name = ty.to_string();
+            if !pastes_core::model::keep_raw_type(&name) {
+                continue;
+            }
+            if let Some(d) = unsafe { item.dataForType(&ty) } {
+                formats.push((name, d.to_vec()));
+            }
+        }
+        out.push(formats);
+    }
+    let ms = t0.elapsed().as_millis();
+    if ms > 1000 {
+        let total: usize = out.iter().flatten().map(|(_, d)| d.len()).sum();
+        eprintln!("[pastes] 讀剪貼簿原樣花了 {ms} ms（{} 個項目、{:.1} MB）", out.len(), total as f64 / 1_048_576.0);
+    }
+    out
 }
 
 pub fn frontmost() -> Option<Frontmost> {
@@ -116,7 +150,26 @@ fn png_to_tiff(png: &[u8]) -> Option<Vec<u8>> {
 pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
     let pb = pasteboard();
     unsafe { pb.clearContents() };
-    let ok = if !p.files.is_empty() && !plain {
+    let ok = if !p.raw.is_empty() && !plain {
+        // 照原樣放回每個項目的每種格式（格式相容）；來源標記放在第一個項目
+        let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = p
+            .raw
+            .iter()
+            .enumerate()
+            .map(|(i, formats)| {
+                let item = unsafe { NSPasteboardItem::new() };
+                for (ty, data) in formats {
+                    unsafe { item.setData_forType(&NSData::with_bytes(data), &ns(ty)) };
+                }
+                if i == 0 {
+                    unsafe { item.setString_forType(&ns(SELF_BUNDLE), &ns(T_SOURCE)) };
+                }
+                ProtocolObject::from_retained(item)
+            })
+            .collect();
+        let arr = NSArray::from_retained_slice(&items);
+        unsafe { pb.writeObjects(&arr) }
+    } else if !p.files.is_empty() && !plain {
         let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = p
             .files
             .iter()
@@ -140,7 +193,9 @@ pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
         }
         ok
     } else {
-        let text = p.text.clone().unwrap_or_default();
+        // 純文字也用原樣裡的那份（結尾換行、CRLF 都跟原本一樣）
+        let raw_text = p.raw.first().and_then(|f| f.iter().find(|(t, _)| t == T_STRING)).and_then(|(_, d)| String::from_utf8(d.clone()).ok());
+        let text = raw_text.or_else(|| p.text.clone()).unwrap_or_default();
         let ok = unsafe { pb.setString_forType(&ns(&text), &ns(T_STRING)) };
         if !plain {
             if let Some(html) = &p.html {
@@ -152,7 +207,7 @@ pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
         }
         ok
     };
-    if p.files.is_empty() || plain {
+    if (p.files.is_empty() || plain) && (p.raw.is_empty() || plain) {
         unsafe { pb.setString_forType(&ns(SELF_BUNDLE), &ns(T_SOURCE)) };
     }
     if !ok {
@@ -280,12 +335,14 @@ pub fn panel_state(win: &tauri::WebviewWindow) -> String {
     let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
     unsafe {
         format!(
-            "visible={} onActiveSpace={} key={} level={} behavior={:#x}",
+            "visible={} onActiveSpace={} key={} level={} behavior={:#x} alpha={:.2} ignoresMouse={}",
             ns.isVisible(),
             ns.isOnActiveSpace(),
             ns.isKeyWindow(),
             ns.level(),
-            ns.collectionBehavior().0
+            ns.collectionBehavior().0,
+            ns.alphaValue(),
+            ns.ignoresMouseEvents()
         )
     }
 }
@@ -342,6 +399,21 @@ pub fn post_paste() -> Result<()> {
     Ok(())
 }
 
+/// 啟動就失敗時（例如資料庫打不開）用系統對話框說明原因。選單列 App 沒有視窗，不說的話使用者
+/// 只會看到「點了沒反應」。在主執行緒、Tauri 啟動之前呼叫。
+pub fn fatal_dialog(title: &str, message: &str) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSApplication};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&ns(title));
+    alert.setInformativeText(&ns(message));
+    alert.runModal();
+}
+
 pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
@@ -363,8 +435,15 @@ pub fn request_accessibility() {
 
 /// 系統截圖程式（⌃⇧⌘4、⇧⌘5 的介面）是不是正在執行。截圖放進剪貼簿時它通常還開著，
 /// 用來分辨「截圖」和「從網頁複製的圖片」。要在 Mac 上確認這個線索可靠，不可靠時可以手動改標記。
+///
+/// 驗證時可用 `PASTES_SCREENSHOT_BUNDLES=<bundle id,…>` 多加幾個當成截圖程式（verify-local.sh 用一個
+/// 短暫執行的測試 App 模擬「截圖程式寫完剪貼簿就結束」）。
 pub fn screenshot_tool_running() -> bool {
-    pastes_core::shot::SCREENSHOT_BUNDLES.iter().any(|b| {
+    static EXTRA: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let extra = EXTRA.get_or_init(|| {
+        std::env::var("PASTES_SCREENSHOT_BUNDLES").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+    });
+    pastes_core::shot::SCREENSHOT_BUNDLES.iter().copied().chain(extra.iter().map(String::as_str)).any(|b| {
         let apps = unsafe { NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns(b)) };
         apps.count() > 0
     })
@@ -431,6 +510,65 @@ pub fn float_over_fullscreen(ns_window: *mut c_void, level: isize) {
     win.setLevel(level);
     // 選單列 App 失去焦點時視窗預設不會收起，這裡明確設定，釘圖切到別的 App 時要留著
     win.setHidesOnDeactivate(false);
+}
+
+// ---------- 第三期：框選截圖 ----------
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+}
+
+/// 有沒有「螢幕與系統錄音」權限（不會跳出詢問）。
+pub fn screen_capture_allowed() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// 請系統詢問螢幕錄製權限（第一次會跳出對話框；之後要到系統設定打開）。
+pub fn request_screen_capture() {
+    unsafe {
+        CGRequestScreenCaptureAccess();
+    }
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        .spawn();
+}
+
+/// 螢幕上看得到的一般視窗（層級 0、不是 pastes 自己的），由前到後。座標是全域的邏輯像素（左上角原點）。
+/// 讀視窗位置不需要權限。
+pub fn window_rects() -> Vec<(f64, f64, f64, f64)> {
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+    const EXCLUDE_DESKTOP: u32 = 1 << 4;
+    let me = std::process::id() as i64;
+    let raw = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0) };
+    if raw.is_null() {
+        return Vec::new();
+    }
+    // CFArray 與 NSArray 可以互換（toll-free bridged）；Retained::from_raw 接手 Copy 回傳的所有權
+    let arr: Retained<NSArray<NSDictionary<NSString, objc2::runtime::AnyObject>>> =
+        unsafe { Retained::from_raw(raw as *mut _).expect("CGWindowList") };
+    let num = |d: &NSDictionary<NSString, objc2::runtime::AnyObject>, k: &str| -> Option<f64> {
+        let v = d.objectForKey(&NSString::from_str(k))?;
+        let n: &NSNumber = v.downcast_ref()?;
+        Some(n.as_f64())
+    };
+    let mut out = Vec::new();
+    for d in arr.iter() {
+        if num(&d, "kCGWindowLayer") != Some(0.0) || num(&d, "kCGWindowOwnerPID").map(|p| p as i64) == Some(me) {
+            continue;
+        }
+        let Some(b) = d.objectForKey(&NSString::from_str("kCGWindowBounds")) else { continue };
+        let Some(b) = b.downcast_ref::<NSDictionary>() else { continue };
+        let b: &NSDictionary<NSString, objc2::runtime::AnyObject> = unsafe { &*(b as *const NSDictionary as *const _) };
+        let (Some(x), Some(y), Some(w), Some(h)) = (num(b, "X"), num(b, "Y"), num(b, "Width"), num(b, "Height")) else { continue };
+        if w >= 40.0 && h >= 40.0 {
+            out.push((x, y, w, h));
+        }
+    }
+    out
 }
 
 /// 一般置頂（釘圖）與快速面板的視窗層級。

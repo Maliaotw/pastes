@@ -1,11 +1,14 @@
 //! pastes App：選單列常駐、⇧⌘V 快速面板、主視窗（日報、時間軸、釘選、設定）、釘到螢幕的圖片。
 
+mod capture;
 mod commands;
+mod keychain;
 mod pin;
 mod platform;
 mod state;
 mod summary;
 mod tray;
+mod verify;
 
 use pastes_core::privacy::{decide, Decision, Guard};
 use pastes_core::store::{default_root, now_ms};
@@ -21,15 +24,27 @@ pub const MAIN: &str = "main";
 
 pub fn run() {
     let root = default_root();
-    let store = Store::open(&root).unwrap_or_else(|e| panic!("無法打開資料庫 {}：{e:#}", root.display()));
+    let store = match Store::open(&root) {
+        Ok(s) => s,
+        Err(e) => {
+            // 原本直接 panic：選單列 App 沒有視窗，使用者只看到「點了沒反應」
+            let msg = format!(
+                "資料夾：{}\n\n原因：{e:#}\n\npastes 沒有改動這個資料庫。可以先把 pastes.sqlite 備份起來，再回報這段訊息。",
+                root.display()
+            );
+            eprintln!("[pastes] 無法打開資料庫：{msg}");
+            platform::fatal_dialog("pastes 打不開資料庫", &msg);
+            std::process::exit(1);
+        }
+    };
     let state = AppState { store: Mutex::new(store), rt: Mutex::new(Runtime::default()) };
 
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_panel(app);
+                        on_hotkey(app, shortcut);
                     }
                 })
                 .build(),
@@ -40,6 +55,8 @@ pub fn run() {
             commands::get_clip,
             commands::reveal,
             commands::paste,
+            commands::tidy_options,
+            commands::paste_tidied,
             commands::paste_slot,
             commands::set_pinned,
             commands::delete_clip,
@@ -51,11 +68,19 @@ pub fn run() {
             commands::open_main,
             commands::take_page,
             commands::request_accessibility,
+            commands::request_screen_capture,
             commands::get_settings,
             commands::save_settings,
             commands::import_legacy,
             commands::summary_get,
             commands::summary_run,
+            commands::clip_set_note,
+            commands::daynote_save_notes,
+            commands::daynote_save_model,
+            commands::llm_key_status,
+            commands::llm_set_key,
+            commands::llm_test,
+            commands::llm_is_local,
             commands::reveal_in_finder,
             commands::set_shot,
             commands::reveal_ocr,
@@ -75,7 +100,16 @@ pub fn run() {
             commands::pin_clip,
             commands::pin_close,
             commands::pin_close_all,
+            commands::pin_alpha,
             commands::finish_onboarding,
+            commands::capture_start,
+            commands::capture_info,
+            commands::capture_image,
+            commands::capture_show,
+            commands::capture_finish,
+            commands::capture_cancel,
+            commands::capture_copy_text,
+            verify::verify_report,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -93,17 +127,21 @@ pub fn run() {
             // 讓網頁可以用 asset:// 讀縮圖與原圖，只開放 blobs 資料夾
             let _ = app.asset_protocol_scope().allow_directory(&blob_dir, true);
 
-            if let Err(e) = app.global_shortcut().register(settings.hotkey.as_str()) {
-                eprintln!("[pastes] 快捷鍵 {} 註冊失敗：{e}", settings.hotkey);
-                state.rt().last_note = Some(format!("快捷鍵 {} 註冊失敗：{e}。請到設定換一組。", settings.hotkey));
+            for (what, hk) in hotkeys(&settings) {
+                if let Err(e) = app.global_shortcut().register(hk.as_str()) {
+                    eprintln!("[pastes] {what}快捷鍵 {hk} 註冊失敗：{e}");
+                    state.rt().last_note = Some(format!("{what}快捷鍵 {hk} 註冊失敗：{e}。請到設定換一組。"));
+                }
             }
             tray::create(&handle)?;
+            pin::restore(&handle);
             // 快速面板蓋在全螢幕 App 上的設定在上面的 prepare_panel（NSPanel + MoveToActiveSpace，已在 Mac CI 驗過）。
             // 不能再呼叫 float_window：它會加回 CanJoinAllSpaces，和 MoveToActiveSpace 互斥，CI 比較過這個組合叫不出面板。
             start_watcher(handle.clone());
             start_ocr(handle.clone());
             start_housekeeping(handle.clone());
             summary::start_scheduler(handle.clone());
+            verify::start(handle.clone());
 
             // 開發與截圖用：PASTES_DEBUG_SHOW=panel 或 main，啟動後直接顯示那個視窗
             if let Some(which) = std::env::var("PASTES_DEBUG_SHOW").ok().filter(|w| !w.is_empty()) {
@@ -134,8 +172,21 @@ pub fn run() {
             }
             WindowEvent::Destroyed if window.label().starts_with("pin-") => {
                 let app = window.app_handle();
-                app.state::<AppState>().rt().pins.remove(window.label());
+                {
+                    let state = app.state::<AppState>();
+                    let mut rt = state.rt();
+                    rt.pins.remove(window.label());
+                    rt.pin_alpha.remove(window.label());
+                }
                 tray::refresh(app);
+                pin::save_soon(app);
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label().starts_with("pin-") => {
+                pin::save_soon(window.app_handle());
+            }
+            WindowEvent::CloseRequested { api, .. } if capture::is_capture_window(window.label()) => {
+                api.prevent_close();
+                capture::close(window.app_handle(), true);
             }
             WindowEvent::CloseRequested { api, .. } => {
                 // 關視窗只是收起來，App 留在選單列
@@ -146,14 +197,52 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("pastes 無法啟動")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 // 沒有視窗開著時不要結束；只有選單的「結束」（帶 exit code）才真的結束
                 if code.is_none() {
                     api.prevent_exit();
+                } else {
+                    // 真的要結束：先存開著的釘圖，之後視窗關掉的事件不再覆寫
+                    let state = app.state::<AppState>();
+                    if !state.rt().quitting {
+                        pin::save(app);
+                        state.rt().quitting = true;
+                    }
                 }
             }
         });
+}
+
+/// 設定裡的快捷鍵：（用途, 快捷鍵），空的不算。
+pub fn hotkeys(s: &pastes_core::Settings) -> Vec<(&'static str, String)> {
+    [("快速面板", &s.hotkey), ("框選截圖", &s.capture_hotkey), ("釘剪貼簿", &s.pin_clipboard_hotkey)]
+        .into_iter()
+        .filter(|(_, h)| !h.trim().is_empty())
+        .map(|(w, h)| (w, h.trim().to_string()))
+        .collect()
+}
+
+fn same_hotkey(a: &tauri_plugin_global_shortcut::Shortcut, b: &str) -> bool {
+    b.parse::<tauri_plugin_global_shortcut::Shortcut>().is_ok_and(|b| a.id() == b.id())
+}
+
+/// 按下某組快捷鍵：看是設定裡的哪一組。
+fn on_hotkey(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) {
+    let s = app.state::<AppState>().store().settings().unwrap_or_default();
+    if same_hotkey(shortcut, &s.capture_hotkey) {
+        if let Err(e) = capture::start(app) {
+            eprintln!("[pastes] 框選截圖：{e}");
+        }
+    } else if same_hotkey(shortcut, &s.pin_clipboard_hotkey) {
+        if let Err(e) = pin::pin_clipboard(app) {
+            eprintln!("[pastes] 釘剪貼簿：{e}");
+            app.state::<AppState>().rt().last_note = Some(e);
+            tray::refresh(app);
+        }
+    } else {
+        toggle_panel(app);
+    }
 }
 
 /// 叫出或收起快速面板。
@@ -220,26 +309,65 @@ fn start_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let interval = if cfg!(target_os = "macos") { Duration::from_millis(250) } else { Duration::from_millis(800) };
         let mut last = platform::change_count();
+        // 讀到空的剪貼簿時，同一個 changeCount 再讀幾次：別的 App 寫入是「先清空（changeCount 加一）、再寫內容」，
+        // 監看剛好落在中間會讀到空的，內容寫好後 changeCount 不會再變，不重讀這次複製就整個漏掉
+        // （CI 的 macos-26 漏記過一筆 pbcopy）。
+        let mut retry_until: Option<std::time::Instant> = None;
+        // 截圖程式最後一次被看到在執行的時間：⌃⇧⌘4 寫完剪貼簿它就結束，讀到圖片時常常已經不在了
+        let mut shot_tool_seen: Option<i64> = None;
         loop {
             std::thread::sleep(interval);
+            if platform::screenshot_tool_running() {
+                shot_tool_seen = Some(now_ms());
+            }
+            let shot_hint = pastes_core::shot::tool_recently_running(false, shot_tool_seen, now_ms());
             let cc = platform::change_count();
             if cc == last {
+                match retry_until {
+                    Some(t) if std::time::Instant::now() < t => {
+                        if capture_once(&app, cc, shot_hint) != Captured::Empty {
+                            retry_until = None;
+                        }
+                    }
+                    Some(_) => retry_until = None,
+                    None => {}
+                }
                 continue;
             }
             last = cc;
-            capture_once(&app, cc);
+            retry_until = match capture_once(&app, cc, shot_hint) {
+                Captured::Empty => Some(std::time::Instant::now() + EMPTY_RETRY),
+                _ => None,
+            };
         }
     });
 }
 
-fn capture_once(app: &AppHandle, cc: i64) {
+/// 讀到空剪貼簿後重讀的時間。
+const EMPTY_RETRY: Duration = Duration::from_secs(2);
+
+#[derive(PartialEq, Eq, Debug)]
+enum Captured {
+    /// 處理完（記錄、或依隱私規則略過、或是自己寫的）
+    Done,
+    /// 剪貼簿是空的（可能是別的 App 清空後還沒寫入），之後再讀一次
+    Empty,
+}
+
+/// `shot_hint`：截圖程式最近幾秒內在執行（見 pastes_core::shot::HINT_WINDOW_MS）。
+fn capture_once(app: &AppHandle, cc: i64, shot_hint: bool) -> Captured {
     let state = app.state::<AppState>();
     if state.rt().self_change == cc {
-        return;
+        return Captured::Done;
     }
     let mut cap = platform::read_capture();
     if cap.types.iter().any(|t| t == "tw.maliao.pastes.self") {
-        return;
+        return Captured::Done;
+    }
+    // 機密格式不讀內容，cap 看起來是空的，但要交給隱私判斷，不算「空」
+    let concealed = cap.types.iter().any(|t| pastes_core::privacy::CONCEALED_TYPES.iter().any(|c| c.eq_ignore_ascii_case(t)));
+    if cap.is_empty() && !concealed {
+        return Captured::Empty;
     }
     if let Some(front) = platform::frontmost() {
         cap.source = if front.is_self { pastes_core::AppInfo { bundle_id: Some(platform::SELF_BUNDLE.into()), name: Some("pastes".into()) } } else { front.app };
@@ -247,7 +375,7 @@ fn capture_once(app: &AppHandle, cc: i64) {
     cap.at_ms = now_ms();
     // 截圖線索：只有圖片時才需要（看系統截圖程式是不是正在執行）
     if pastes_core::shot::image_only(&cap) {
-        cap.screenshot_hint = platform::screenshot_tool_running();
+        cap.screenshot_hint = shot_hint || platform::screenshot_tool_running();
     }
     let (settings, decision) = {
         let store = state.store();
@@ -264,7 +392,7 @@ fn capture_once(app: &AppHandle, cc: i64) {
         tray::refresh(app);
     }
     if decision != Decision::Record {
-        return;
+        return Captured::Done;
     }
     let result = state.store().record(&cap, settings.max_image_mb as usize * 1_048_576);
     match result {
@@ -283,6 +411,7 @@ fn capture_once(app: &AppHandle, cc: i64) {
             eprintln!("[pastes] 記錄失敗：{e:#}");
         }
     }
+    Captured::Done
 }
 
 /// 圖片文字辨識的背景工作：一次做幾張，新的先做；沒事時每 10 秒看一次（有新圖片會立刻醒來）。

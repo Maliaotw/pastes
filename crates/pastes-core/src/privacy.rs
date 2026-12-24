@@ -74,7 +74,7 @@ pub fn app_excluded(excluded: &[String], bundle: Option<&str>, name: Option<&str
     None
 }
 
-/// 依序檢查：機密格式 → 排除 App → 暫停 → 忽略下一次 → 空白。
+/// 依序檢查：機密格式 → 排除 App → 空白 → 暫停 → 忽略下一次。
 /// 機密格式排在最前面，即使在暫停或忽略下一次時，也不讓它消耗掉「忽略下一次」。
 pub fn decide(cap: &Capture, g: &Guard) -> Decision {
     if cap.types.iter().any(|t| CONCEALED_TYPES.iter().any(|c| c.eq_ignore_ascii_case(t))) {
@@ -83,14 +83,15 @@ pub fn decide(cap: &Capture, g: &Guard) -> Decision {
     if let Some(rule) = app_excluded(g.excluded_apps, cap.source.bundle_id.as_deref(), cap.source.name.as_deref()) {
         return Decision::SkipExcludedApp(rule);
     }
+    // 空白排在暫停與忽略之前：讀到「清空後、還沒寫入」的瞬間不算一次複製，不能用掉「忽略下一次」
+    if cap.is_empty() {
+        return Decision::SkipEmpty;
+    }
     if g.paused {
         return Decision::SkipPaused;
     }
     if g.ignore_next {
         return Decision::SkipIgnoreNext;
-    }
-    if cap.is_empty() {
-        return Decision::SkipEmpty;
     }
     Decision::Record
 }
@@ -130,6 +131,16 @@ mod tests {
         assert_eq!(decide(&c, &Guard { excluded_apps: &ex, paused: true, ignore_next: false }), Decision::SkipPaused);
         assert_eq!(decide(&c, &Guard { excluded_apps: &ex, paused: false, ignore_next: true }), Decision::SkipIgnoreNext);
         assert_eq!(decide(&cap("   ", "x", &[]), &Guard { excluded_apps: &ex, paused: false, ignore_next: false }), Decision::SkipEmpty);
+    }
+
+    /// 別的 App 寫剪貼簿是「先清空、再寫內容」，監看可能剛好讀到清空的那一刻。
+    /// 這時不能用掉「忽略下一次複製」，否則真正要忽略的內容會在下一次讀取時被記錄。
+    #[test]
+    fn empty_read_does_not_consume_ignore_next() {
+        let ex = defaults();
+        let empty = Capture { types: vec![], source: AppInfo { bundle_id: Some("com.apple.Safari".into()), name: None }, ..Default::default() };
+        assert_eq!(decide(&empty, &Guard { excluded_apps: &ex, paused: false, ignore_next: true }), Decision::SkipEmpty);
+        assert_eq!(decide(&empty, &Guard { excluded_apps: &ex, paused: true, ignore_next: false }), Decision::SkipEmpty);
     }
 
     #[test]

@@ -2,20 +2,22 @@
 
 [![ci](https://github.com/Maliaotw/pastes/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Maliaotw/pastes/actions/workflows/ci.yml)
 
-> 舊版 wxPython 1.0 保留在分支 [`v1-legacy`](https://github.com/Maliaotw/pastes/tree/v1-legacy)。
+> 舊版 wxPython 1.0 保留在分支 [`v1-legacy`](https://github.com/Maliaotw/pastes/tree/v1-legacy)。`master` 是每天用的版本，開發在 `dev`（[分支規劃](docs/branching.md)）。
 
 鍵盤叫出的剪貼簿紀錄，晚上用本機模型整理成日報。舊版 [pastes](https://github.com/Maliaotw/pastes)（wxPython、每秒 pbpaste、只存文字）的重寫版。
 
 - **快速面板**：在任何 App 按 ⇧⌘V，打字就搜尋，↵ 直接貼回原本的 App。
 - **什麼都存**：文字、程式碼、連結、顏色、圖片、檔案路徑；同內容只存一份。
 - **隱私預設開啟**：密碼管理器不記錄、API key 等敏感字串遮蔽顯示、可暫停、可刪最近幾分鐘。
-- **每日總結**：用本機 Ollama 寫日報，每一點都能點回原始片段。資料不離開這台電腦。
+- **每日總結**：用模型寫日報，每一點都能點回原始片段。預設本機 Ollama；也能接內網的 vLLM 等 OpenAI 相容服務，或 Claude、OpenAI 等雲端服務（雲端要自己打開，預設不送）。
 - **整理與回顧**（第二期）：時間軸依天瀏覽、釘選分組、截圖裡的字也搜得到（macOS 內建文字辨識）、⌘K 動作選單、Space 大預覽、匯出 Markdown 與 JSON。
 - **釘到螢幕**（第二期）：選一張截圖按 ⌘T，變成浮在最上層的小視窗，照著設計稿寫畫面時很方便。
 
 技術：Tauri 2（Rust）+ Svelte 5 + SQLite（FTS5 trigram 全文搜尋）+ Python 每晚總結腳本。
 
-> 目前是**第二期**：整理與回顧，加上截圖釘到螢幕。設計規格與分期見「pastes 新版設計規格」；每一期做了什麼、測了什麼、還沒測什麼，見 [docs/phase1.md](docs/phase1.md)、[docs/phase2.md](docs/phase2.md)。兩期都還沒在 Mac 上驗收，步驟在下面。
+> **整體說明與規格書：[docs/spec.md](docs/spec.md)**（功能、快捷鍵、資料、架構、驗收、限制、路線一次看完）。
+>
+> 目前在**第三期**：日報可以接其他模型服務、框選截圖與標註、釘圖完整版（見 [docs/phase3-spec.md](docs/phase3-spec.md)）。第二期之後的穩定期修了第一、二期的問題。問題清單與驗證結果見 [docs/stability.md](docs/stability.md)；每一期做了什麼見 [docs/phase1.md](docs/phase1.md)、[docs/phase2.md](docs/phase2.md)。能自動驗的用 `scripts/verify/verify-local.sh` 在 Mac 上跑，要人按鍵的見下面「手動驗收」。
 
 | 快速面板 | 每日總結 |
 | --- | --- |
@@ -104,8 +106,9 @@ npm run tauri build
 | ⌘P | 釘選或取消釘選 |
 | ⌘⌫ | 刪除這一筆 |
 | ⌘O | 打開主視窗 |
-| ⌘K | 動作選單（第二期）：貼上、純文字、只複製、釘選、釘到螢幕、複製圖中文字、標成截圖、在時間軸顯示、刪除 |
+| ⌘K | 動作選單（第二期）：貼上、純文字、只複製、釘選、釘到螢幕、複製圖中文字、標成截圖、在時間軸顯示、整理、刪除 |
 | ⌘T | 把選取的圖片釘到螢幕（第二期） |
+| ⌘E | 在這一筆寫備註：↵ 存、⇧↵ 換行、Esc 取消（第四期） |
 | Space / ⌘Y | 大預覽：搜尋框空白時按 Space，有字時按 ⌘Y（第二期） |
 | Esc | 先清空搜尋，再按一次收起並回到原本的 App |
 
@@ -113,11 +116,32 @@ npm run tauri build
 
 ### 選單列
 
-最近 5 筆（點了直接貼上）、打開快速面板、暫停記錄（30 分鐘、1 小時、到明天、直到手動恢復）、忽略下一次複製、刪除最近 15 分鐘、今日總結、設定、結束。暫停時圖示會加一條斜線。
+最近 5 筆（點了直接貼上）、打開快速面板、暫停記錄（30 分鐘、1 小時、到明天、直到手動恢復）、框選截圖、把剪貼簿釘到螢幕、忽略下一次複製、刪除最近 15 分鐘、今日總結、釘選分組、關閉所有釘圖、釘圖讓滑鼠穿透、設定、結束。暫停時圖示會加一條斜線。
 
-### 釘到螢幕（第二期）
+### 框選截圖（第三期）
 
-在面板選一張圖片按 ⌘T。釘住的圖浮在最上層、所有桌面都看得到：拖曳移動、滾輪縮放、⌘0 回到原本大小、⌘C 複製、Esc 或雙擊關閉。選單列「關閉所有釘圖」一次收掉。第二期只能釘圖片；文字與顏色、透明度、滑鼠穿透在第三期。
+按 **⌃⇧⌘A**（設定頁可改）或選單列「框選截圖」：每個螢幕凍結成一張圖，拖曳框出範圍；不拖曳、點一下就框住游標下的視窗。游標旁有放大鏡、座標和顏色，按 **C** 複製游標下的色碼。
+
+- 框好之後：**↵ 或 ⌘C** 複製（記進 pastes、標成截圖、照常做文字辨識）、**⌘T** 釘到螢幕、**⌘S** 存成 PNG（預設桌面，設定頁可改）、**Esc** 或右鍵取消，雙擊框內也是複製。
+- 方向鍵移動 1 點，⇧＋方向鍵調大小；拖曳框的邊角調整範圍。
+- 標註：工具列的**矩形、箭頭、文字、馬賽克**（快捷鍵 R、A、T、M），六種顏色、三種粗細，⌘Z 復原、⇧⌘Z 重做。
+- 需要「**螢幕與系統錄音**」權限：第一次用會帶你去系統設定，打開 pastes 後**重新啟動 pastes**。沒給權限時不會出現框選層，設定頁「框選截圖」會顯示原因。
+
+<img src="docs/images/capture-annotate.png" width="830" alt="框好範圍後畫了紅框、箭頭和文字「這裡要改」，下方是工具列：矩形、箭頭、文字、馬賽克、復原、重做、釘到螢幕、存檔、取消、複製">
+
+<img src="docs/images/settings-capture.png" width="700" alt="設定頁的快捷鍵：快速面板 ⇧⌘V、框選截圖 ⌃⇧⌘A、把剪貼簿釘到螢幕 F3，以及截圖存檔資料夾">
+
+### 釘到螢幕
+
+在面板選一筆按 ⌘T、框選截圖按 ⌘T，或按 **F3**（設定頁可改；MacBook 要按 fn＋F3）把剪貼簿現在的內容直接釘上去。圖片照原樣，文字和顏色釘成卡片。釘住的東西浮在最上層、所有桌面都看得到：
+
+- 拖曳移動、滾輪縮放（文字卡片的滾輪是捲動）、**⌥＋滾輪調透明度**、⌘0 回到原本大小、⌘C 複製、Esc 或雙擊關閉。
+- 選單列「**釘圖讓滑鼠穿透**」：打開後點不到釘圖，滑鼠直接操作底下的視窗；從同一個選單項目關掉。
+- 結束 App 再打開，釘圖會放回原位（大小、透明度一樣）；那筆紀錄被刪掉的就不還原。
+
+<img src="docs/images/pin-text.png" width="320" alt="釘在螢幕上的程式碼卡片（SQL）"> <img src="docs/images/pin-color.png" width="180" alt="釘在螢幕上的顏色卡片 #2563EB">
+
+（以上是用瀏覽器示範模式拍的：`npm run dev` 後開 `capture.html`、`pin.html?id=5`。）
 
 ### 主視窗
 
@@ -134,7 +158,15 @@ npm run tauri build
 
 App 開著時，每天 23:50（可在設定改）自動整理當天複製過的內容，寫成 `~/Documents/pastes-daily/YYYY-MM-DD.md`，主視窗直接顯示。Mac 在那個時間睡著或 App 沒開，下次開 App 會補做前一天。也可以隨時在主視窗按「現在產生」。
 
-需要：
+模型服務在設定頁「每日總結」選：
+
+- **本機 Ollama**（預設）：要先裝好，見下面。
+- **OpenAI 相容 API**：填服務網址與模型名稱，例如內網 spark 的 vLLM、LM Studio、OpenRouter、OpenAI。重的推論可以不在 Mac 上跑。
+- **Claude（Anthropic API）**：填模型名稱與 API key。
+
+API key 按「存進鑰匙圈」存在 macOS 鑰匙圈，不放進資料庫、日報或匯出檔。「測試連線」送一句話確認能用。本機與內網的網址（localhost、192.168.*、10.*、*.local 等）直接可用；其他網址算雲端，要勾「允許把剪貼簿內容送到雲端模型」才會送，日報檔頭會註明用了哪個服務。「看圖模型」填了才會描述截圖。
+
+用本機 Ollama 的話需要：
 
 ```sh
 brew install ollama
@@ -143,6 +175,16 @@ ollama pull qwen2.5:7b  # 約 4.7 GB；記憶體 16 GB 以上可改 qwen2.5:14b�
 ```
 
 送給模型前會再遮蔽一次敏感字串。日報每一點後面的 `[#123]` 是剪貼簿紀錄的編號，主視窗會顯示成可以點的「n 筆」。7B 模型常常漏寫編號，所以「總結的做法」預設「自動」：帶編號的要點不到八成時，改用「先分群再總結」（同一個 App、時間相近的紀錄分成一群，模型引用群編號，再換回原始紀錄的編號）重寫一次，那天會多花一次模型時間。設定頁可以固定用其中一種。
+
+### 在日報上做筆記（第四期）
+
+- 面板選一筆按 **⌘E** 寫備註（時間軸每一筆也有「備註」按鈕）。有備註的紀錄搜得到備註裡的字、不會被保留天數刪掉，會自動列進當天日報的「重點片段（我加了備註的）」，晚上總結時也會一起送給模型。
+- 日報頁的 **「我的筆記」** 直接打字，停手 1 秒自動存進日報檔；還沒產生總結也能先寫。模型總結那一段按「編輯」可以改。
+- **重新產生**只換模型那一段，我的筆記不會被動到；模型那一段你改過的話會先問。日報檔在 Obsidian 打開也能改，標記（`<!-- pastes:… -->`）看不到、別刪掉。
+
+### 整理後貼上
+
+面板選一筆按 ⌘K，打「整理」：只會列出這筆用得上的整理方式，例如 JSON 排版、SQL 排版、把 PDF 斷行接回一行、去掉項目符號、Excel 表格轉 Markdown 表格或 CSV、網頁或文件的富文本轉 Markdown。↵ 整理後貼上，⌘↵ 整理後只複製；原本那筆不會被改掉。
 
 設定頁「記錄但不寫進日報的 App」裡的 App（例如私人聊天）照常記錄、搜得到，但不會送給模型。
 
@@ -153,7 +195,10 @@ ollama pull qwen2.5:7b  # 約 4.7 GB；記憶體 16 GB 以上可改 qwen2.5:14b�
 ```sh
 python3 scripts/pastes_daily.py --dry-run              # 看要送給模型的內容（已遮蔽）
 python3 scripts/pastes_daily.py --date 2026-12-22      # 產生某一天
+python3 scripts/pastes_daily.py --date 2026-12-22 --overwrite-edits  # 那天的模型總結改過也照樣換新（我的筆記不動）
 python3 scripts/pastes_daily.py --source maccy         # 還是可以讀 Maccy 的資料庫
+python3 scripts/pastes_daily.py --provider openai --base-url http://127.0.0.1:8099/v1 --model qwen3.8-flash-next --test-connection
+PASTES_LLM_API_KEY=… python3 scripts/pastes_daily.py --provider anthropic --model claude-haiku-5-5 --allow-cloud
 ```
 
 `--source pastes` 是預設（有 `~/.pastes/pastes.sqlite` 時）。這個來源預設不再把原文封存到 `~/.pastes/YYYYMMDD/`，因為新版自己有資料庫和保留天數；要封存加 `--archive`。
@@ -183,6 +228,20 @@ launchctl unload ~/Library/LaunchAgents/local.pastes-daily.plist
 圖片文字辨識（第二期）用 macOS 內建的 Vision，在這台電腦上執行、不需要網路。辨識出的文字一樣套用上面的遮蔽規則，第二期只用在搜尋與預覽，不送模型。
 
 ---
+
+## 手動驗收（本機腳本做不到的）
+
+`scripts/verify/verify-local.sh` 已經在 Mac 上自動驗過擷取、隱私、暫停與忽略、圖片文字辨識、截圖判斷、全螢幕上的面板與釘圖、面板 ↓ ↵ 選到哪一筆、設定頁、日報「現在產生」與其他模型服務、釘選分組、匯入匯出、升級、搜尋效能，以及第三期的框選截圖、標註、存檔、釘圖卡片、透明度、滑鼠穿透、重開還原（框選用假的截圖代替真的螢幕畫面；見 [docs/stability.md](docs/stability.md)）。剩下要真的按鍵、授權、用眼睛看的，照順序做，大約 8 分鐘：
+
+1. **換成新版**：選單列 pastes →「結束」，把 `target/release/bundle/macos/pastes.app` 拖進「應用程式」取代舊的，再打開。
+2. **授權與貼上**：⇧⌘V →「給權限」→ 在系統設定打開 pastes → 回到備忘錄，⇧⌘V、↓、↵：倒數第二筆貼進去，沒有明顯延遲。在面板搜尋框打注音：選字窗看得到、沒被面板蓋住。（權限開著卻沒效果時，在輔助使用清單把 pastes 移除再加回。）
+3. **截圖與全螢幕**：⌃⇧⌘4 框一段中文 → 把 VS Code 切成全螢幕 → ⇧⌘V：那張縮圖標「截」，搜尋圖裡的字找得到；按 ⌘T：釘圖出現在全螢幕上，拖曳、滾輪縮放、雙擊關閉。
+4. **滑鼠拖曳**：主視窗 ⌘3，用滑鼠把一個釘選拖進別的分組。
+5. **日報模型**：設定頁「每日總結」選模型服務。建議「OpenAI 相容 API」、網址 `http://127.0.0.1:8099/v1`（這台的 llm-pool，送到 spark）、模型 `qwen3.8-flash-next`，按「測試連線」再「儲存設定」。
+6. **框選截圖**：按 ⌃⇧⌘A →「打開系統設定」→ 在「螢幕與系統錄音」打開 pastes → 選單列「結束」再打開 pastes。再按 ⌃⇧⌘A：畫面凍結、拖曳框一段、畫一個矩形、按 ↵，到備忘錄 ⌘V 貼得出來；再框一次按 ⌘T 釘住，按住 ⌥ 滾滾輪變淡。最後把 VS Code 切成全螢幕再按 ⌃⇧⌘A：框選層蓋在全螢幕上。
+7. **F3**：複製一段文字，按 fn＋F3：文字卡片釘到螢幕。
+
+有問題的話，把那一步和畫面告訴我。
 
 ## 第一期驗收步驟
 
@@ -261,6 +320,7 @@ launchctl unload ~/Library/LaunchAgents/local.pastes-daily.plist
 - [ ] ⌘K 打開動作選單，打「釘」篩選、↑↓ 選、↵ 執行、Esc 關閉；不能用的動作會說明原因。
 - [ ] 搜尋框空白時 Space 打開大預覽，↑↓ 換一筆，Space 或 Esc 關閉；有字時用 ⌘Y。
 - [ ] ⌘K「在主視窗的時間軸顯示」→ 主視窗跳到那天並框出那一筆。
+- [ ] 整理：從 Chrome 網頁、Google 文件、Word、Excel、PDF 各拷一段，⌘K 打「整理」，貼到 Obsidian 或 VS Code 看結果對不對。
 
 **時間軸與釘選分組**
 - [ ] 主視窗 ⌘2：每天的筆數與日報第一句；「載入更早」能翻到 30 天前；「跳到」選一個日期。
@@ -297,7 +357,9 @@ cargo run -p pastes-core --bin pastes-cli -- search kubectl   # 指令列搜尋�
 cargo run --release -p pastes-core --bin pastes-cli -- bench 100000
 ```
 
-`pastes-cli` 也可以 `import`、`stats`、`add`、`days`（有紀錄的日子）、`export [日期] [--json] [--raw]`，加 `--home 資料夾` 指定資料位置。
+`pastes-cli` 也可以 `import`、`stats`、`add`、`add-image 圖片 [--shot]`（驗證用）、`days`（有紀錄的日子）、`export [日期] [--json] [--raw]`，加 `--home 資料夾` 指定資料位置。
+
+`scripts/verify/verify-local.sh` 在自己的 Mac 上跑驗收（先 `npm run tauri build -- --bundles app` 與 `cargo build --release -p pastes-core --bin pastes-cli`）。不需要輔助使用權限：資料放暫存資料夾（`PASTES_HOME`），用具名剪貼簿（`PASTES_PASTEBOARD`），用 App 的驗證通道（`PASTES_VERIFY_CMDS`，見 `src-tauri/src/verify.rs`）代替快捷鍵與選單列，用短暫執行的測試 App 模擬截圖程式（`PASTES_SCREENSHOT_BUNDLES`）。全螢幕那兩項會開一個測試視窗切成全螢幕約 10 秒；你正在用別的 App 時 macOS 不讓它到前景，這兩項記成 skip。設 `PASTES_V1_CLI` 指向第一期（commit 22b49ea）建出來的 pastes-cli 時，多跑一項「第一期資料庫升級」；設 `PASTES_VERIFY_MODEL` 為本機 Ollama 有的模型時，多跑一項「日報頁現在產生」（呼叫模型一次）。模型服務那幾項（P3-llm）用 `scripts/verify/fake_llm.py` 在本機起假的服務、用暫存鑰匙圈（`PASTES_KEYCHAIN`）存 API key，不碰登入鑰匙圈。驗證通道的 `js <視窗> <程式碼>` 在面板或主視窗的網頁裡執行 JavaScript，用來按按鈕、送按鍵給網頁。`scripts/verify/verify-macos.sh` 會改系統權限資料庫、清掉 `~/.pastes`，只在 GitHub 的 macOS 機器上跑。
 
 `scripts/verify/verify_linux.py` 在 Linux 虛擬螢幕上實際開 App、用 xclip 複製文字與圖片，檢查第二期審查修掉的問題沒有回來（需要 Xvfb、xclip、ImageMagick、tesseract），結果寫成一份 Markdown。
 
@@ -308,11 +370,14 @@ cargo run --release -p pastes-core --bin pastes-cli -- bench 100000
 ## 已知限制
 
 - 只支援 macOS。Linux 版能編譯、能跑（開發測試用），但沒有自動貼上；Windows 沒測過。跨平台在第五期。
+- CI 的 Intel 機器上，⇧⌘V、↓、↵ 要約 1.5 到 2 秒才貼上（Apple Silicon 正常），原因還在查，見 [docs/stability.md](docs/stability.md)。
 - 模擬 ⌘V 用的是實體按鍵位置，Dvorak 等鍵盤配置可能貼不上（會變成別的鍵）。
-- 圖片文字辨識只用在搜尋與預覽，還不會寫進日報（第四期）。原圖超過大小上限、只留縮圖的圖片不辨識。
+- 複製的內容照原樣保存（表格、含圖富文本、GIF、PDF、多張圖片、各 App 原生格式），↵ 貼回去跟直接從原 App 貼一樣；一筆的原樣超過「每筆上限」（預設 20 MB）時只留文字、HTML、RTF、圖片。
+- 圖片文字辨識只用在搜尋與預覽，還不會寫進日報（第四期第二批）。原圖超過大小上限、只留縮圖的圖片不辨識。
 - 截圖的自動判斷靠「系統截圖程式正在執行」這個線索，可能判斷錯，可以 ⌘K 手動改。
-- 釘圖每張是一個網頁視窗，比原生的截圖工具多吃記憶體；在全螢幕 App 上能不能出現要在 Mac 上驗證（tauri #9557）。
-- 釘圖還不能釘文字與顏色、調透明度、滑鼠穿透，重開 App 後不會還原（第三期）。
+- 釘圖每張是一個網頁視窗，比原生的截圖工具多吃記憶體（一張約 36 MB）。
+- 框選截圖用系統的 `screencapture` 指令先拍下每個螢幕再框，按下快捷鍵到出現框選層約 0.3～0.5 秒；拍的是當下的畫面，影片或動畫不會停在你按的那一瞬間之後。
+- 標註只有矩形、箭頭、文字、馬賽克；橢圓、畫筆、螢光筆、編號標記，以及在釘圖上開標註，之後再做。
 - 富文字只保存 HTML 與 RTF；其他格式（例如 Office 的私有格式）貼回時會變成純文字或 HTML。
 - 選單列圖示按住 ⌥ 點擊「忽略下一次複製」的手勢沒有做，改成選單項目。
 - 每日總結只在 App 開著時自動產生。

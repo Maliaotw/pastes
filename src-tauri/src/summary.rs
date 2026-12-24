@@ -4,7 +4,7 @@
 use crate::state::AppState;
 use pastes_core::settings::parse_hhmm;
 use pastes_core::store::{now_ms, SummaryRow};
-use pastes_core::Settings;
+use pastes_core::{llm, Settings};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Command;
@@ -73,7 +73,8 @@ fn emit(app: &AppHandle, date: &str, status: &str, message: Option<String>) {
 }
 
 /// 在背景執行一次總結。同一天已經在跑就不重複。
-pub fn run(app: AppHandle, date: String) -> Result<(), String> {
+/// overwrite：日報的模型總結被手動改過時也照樣換新（「我的筆記」不受影響）。
+pub fn run(app: AppHandle, date: String, overwrite: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
         let mut rt = state.rt();
@@ -94,15 +95,18 @@ pub fn run(app: AppHandle, date: String) -> Result<(), String> {
     emit(&app, &date, "running", None);
     let app2 = app.clone();
     std::thread::spawn(move || {
-        let out = Command::new(python(&settings))
-            .arg(&script)
-            .args(["--source", "pastes", "--status-json", "--date", &date, "--model", &settings.summary_model])
-            .args(["--strategy", &settings.summary_strategy])
-            .arg("--db")
-            .arg(&db)
-            .arg("--out-dir")
-            .arg(out_dir(&settings))
-            .output();
+        let out = match cloud_refusal(&settings) {
+            Some(msg) => Ok(refused_output(&msg)),
+            None => llm_command(&settings, &script)
+                .args(["--source", "pastes", "--status-json", "--date", &date])
+                .args(["--strategy", &settings.summary_strategy])
+                .args(overwrite.then_some("--overwrite-edits"))
+                .arg("--db")
+                .arg(&db)
+                .arg("--out-dir")
+                .arg(out_dir(&settings))
+                .output(),
+        };
         let state = app2.state::<AppState>();
         let row = match out {
             Err(e) => SummaryRow { date: date.clone(), model: Some(settings.summary_model.clone()), path: None, created_at: Some(now_ms()), clip_count: None, status: "error".into(), message: Some(format!("無法執行 python3：{e}")) },
@@ -132,11 +136,74 @@ pub fn run(app: AppHandle, date: String) -> Result<(), String> {
                 }
             }
         };
-        let _ = state.store().put_summary(&row);
+        // 模型總結被手改過、沒有覆蓋：日報沒變，不改掉上次產生的紀錄
+        if row.status != "edited" {
+            let _ = state.store().put_summary(&row);
+        }
         state.rt().summary_running.remove(&date);
         emit(&app2, &date, &row.status, row.message.clone());
     });
     Ok(())
+}
+
+/// 執行日報腳本的指令，帶上模型服務的設定。API key 從鑰匙圈取出、用環境變數傳，不放在參數裡。
+pub fn llm_command(settings: &Settings, script: &std::path::Path) -> Command {
+    let mut cmd = Command::new(python(settings));
+    cmd.arg(script)
+        .args(["--provider", &settings.llm_provider])
+        .args(["--base-url", &llm::effective_base_url(&settings.llm_provider, &settings.llm_base_url)])
+        .args(["--model", &settings.summary_model]);
+    if !settings.vision_model.is_empty() {
+        cmd.args(["--vision-model", &settings.vision_model]);
+    }
+    if settings.llm_allow_cloud {
+        cmd.arg("--allow-cloud");
+    }
+    cmd.env_remove("PASTES_LLM_API_KEY");
+    if settings.llm_provider != "ollama" {
+        if let Some(key) = crate::keychain::get(&settings.llm_provider) {
+            cmd.env("PASTES_LLM_API_KEY", key);
+        }
+    }
+    cmd
+}
+
+/// 雲端網址、又沒允許送到雲端時，不執行腳本，回傳原因。腳本自己也會擋，這裡先擋是為了連程序都不開。
+pub fn cloud_refusal(settings: &Settings) -> Option<String> {
+    let url = llm::effective_base_url(&settings.llm_provider, &settings.llm_base_url);
+    (!settings.llm_allow_cloud && !llm::is_local(&url))
+        .then(|| format!("{url} 是雲端服務，設定頁「允許把剪貼簿內容送到雲端模型」沒有打開，沒有送出。"))
+}
+
+/// 被擋下時假裝成腳本的輸出，讓後面的處理照常記成錯誤。
+fn refused_output(msg: &str) -> std::process::Output {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    std::process::Output {
+        #[cfg(unix)]
+        status: std::process::ExitStatus::from_raw(1 << 8),
+        #[cfg(not(unix))]
+        status: Command::new("cmd").args(["/C", "exit 1"]).status().expect("exit status"),
+        stdout: Vec::new(),
+        stderr: msg.as_bytes().to_vec(),
+    }
+}
+
+/// 測試連線：送一句話給設定的模型服務（用畫面上還沒存的設定），回傳結果文字。
+pub fn test_connection(app: &AppHandle, settings: &Settings) -> Result<String, String> {
+    if let Some(msg) = cloud_refusal(settings) {
+        return Err(msg);
+    }
+    let script = script_path(app).ok_or("找不到 pastes_daily.py")?;
+    let out = llm_command(settings, &script).args(["--test-connection", "--status-json"]).output()
+        .map_err(|e| format!("無法執行 python3：{e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = stdout.lines().rev().find_map(|l| serde_json::from_str::<ScriptResult>(l.trim()).ok());
+    match parsed {
+        Some(r) if out.status.success() => Ok(r.message.unwrap_or_else(|| "可以用".into())),
+        Some(r) => Err(r.message.unwrap_or_else(|| "連線失敗".into())),
+        None => Err(last_lines(&String::from_utf8_lossy(&out.stderr), 4).unwrap_or_else(|| "連線失敗".into())),
+    }
 }
 
 fn last_lines(s: &str, n: usize) -> Option<String> {
@@ -197,7 +264,7 @@ fn tick(app: &AppHandle, startup: bool) -> anyhow::Result<()> {
         if state.rt().summary_attempted.contains(&key) {
             continue;
         }
-        let _ = run(app.clone(), key);
+        let _ = run(app.clone(), key, false);
     }
     Ok(())
 }

@@ -3,6 +3,7 @@
   import { onMount, tick } from "svelte";
   import { api, fileSrc, on } from "../lib/api";
   import { dateLabel, isoDate, shiftDate } from "../lib/format";
+  import { composing } from "../lib/keymap";
   import { KIND_INFO, kindLabel, type DayEntry, type DayInfo } from "../lib/types";
 
   let { focus = null, onSummary }: { focus?: { date: string; clip: number | null } | null; onSummary: (date: string) => void } = $props();
@@ -17,6 +18,9 @@
   let jump = $state("");
   let highlight = $state<number | null>(null);
   let includeSecrets = $state(false);
+  // 第四期：在時間軸直接寫備註
+  let noteFor = $state<number | null>(null);
+  let noteDraft = $state("");
   const PAGE = 30;
 
   const selInfo = $derived(days.find((d) => d.date === selected) ?? null);
@@ -53,6 +57,36 @@
       await tick();
       document.getElementById(`tl-${clip}`)?.scrollIntoView({ block: "center" });
       (document.getElementById(`tl-${clip}`) as HTMLElement | null)?.focus();
+    }
+  }
+
+  async function startNote(e: DayEntry) {
+    noteFor = e.clip.id;
+    noteDraft = e.clip.note ?? "";
+    await tick();
+    (document.getElementById(`tl-note-${e.clip.id}`) as HTMLTextAreaElement | null)?.focus();
+  }
+
+  async function saveNote(e: DayEntry) {
+    const text = noteDraft.trim();
+    try {
+      await api.setNote(e.clip.id, text);
+      e.clip.note = text || null;
+      noteFor = null;
+      say(text ? "已存備註，會列進日報的重點片段" : "已刪掉備註");
+    } catch (err) {
+      say(String(err));
+    }
+  }
+
+  function onNoteKey(ev: KeyboardEvent, e: DayEntry) {
+    if (composing(ev)) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      noteFor = null;
+    } else if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      void saveNote(e);
     }
   }
 
@@ -199,12 +233,23 @@
             {/if}
             <span class="txt">
               <span class={["t", { mono: e.clip.kind === "code" }]}>{title(e)}</span>
+              {#if noteFor === e.clip.id}
+                <textarea id={`tl-note-${e.clip.id}`} class="note-in" rows="2" bind:value={noteDraft} onkeydown={(ev) => onNoteKey(ev, e)}
+                  aria-label={`備註：${title(e)}`} placeholder="↵ 存、⇧↵ 換行、Esc 取消；清空再存＝刪掉"></textarea>
+              {:else if e.clip.note}
+                <span class="nt">✎ {e.clip.note}</span>
+              {/if}
               <span class="m">{kindLabel(e.clip)} · {e.clip.source_app ?? "未知來源"}{e.times > 1 ? ` · 這天 ${e.times} 次` : ""}{e.clip.pinned ? ` · 釘選${e.clip.pin_group_name ? `：${e.clip.pin_group_name}` : ""}` : ""}</span>
             </span>
             <span class="acts">
               <button type="button" class="btn sm" onclick={() => copy(e)} aria-label={`複製：${title(e)}`}>複製</button>
               <button type="button" class="btn sm" onclick={() => togglePin(e)} aria-label={`${e.clip.pinned ? "取消釘選" : "釘選"}：${title(e)}`}>{e.clip.pinned ? "取消釘選" : "釘選"}</button>
-              {#if e.clip.kind === "image"}<button type="button" class="btn sm" onclick={() => pinScreen(e)} aria-label={`釘到螢幕：${title(e)}`}>釘到螢幕</button>{/if}
+              <button type="button" class="btn sm" onclick={() => pinScreen(e)} aria-label={`釘到螢幕：${title(e)}`}>釘到螢幕</button>
+              {#if noteFor === e.clip.id}
+                <button type="button" class="btn sm primary" onclick={() => saveNote(e)}>存備註</button>
+              {:else}
+                <button type="button" class="btn sm" onclick={() => startNote(e)} aria-label={`${e.clip.note ? "改備註" : "寫備註"}：${title(e)}`}>{e.clip.note ? "改備註" : "備註"}</button>
+              {/if}
             </span>
           </li>
         {:else}
@@ -254,6 +299,8 @@
   .btn.sm { min-height: 26px; padding: 2px 8px; font-size: 12px; }
   .hint { margin: 4px 0 0; font-size: 12px; color: var(--fg-3); line-height: 1.5; }
   .pad { padding: 8px; }
+  .nt { font-size: 12px; color: var(--accent-text); white-space: pre-wrap; }
+  .note-in { font: inherit; font-size: 13px; border: 1px solid var(--accent); border-radius: 8px; padding: 4px 8px; background: var(--bg); color: var(--fg); resize: vertical; margin: 2px 0; }
   .note.danger { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 8px; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #111827; color: #fff; padding: 9px 16px; border-radius: 10px; font-size: 13px; max-width: 80%; text-align: center; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); z-index: 20; }
   @media (prefers-reduced-motion: no-preference) { .acts { transition: opacity 0.1s; } }

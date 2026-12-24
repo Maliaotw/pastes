@@ -10,6 +10,12 @@ export interface ImageView {
   bytes: number;
 }
 
+/** ⌘K 選單裡的整理動作（docs/tidy-spec.md） */
+export interface TidyOption {
+  id: string;
+  label: string;
+}
+
 export interface Clip {
   id: number;
   kind: Kind;
@@ -36,6 +42,13 @@ export interface Clip {
   ocr_status: string | null;
   pin_group: number | null;
   pin_group_name: string | null;
+  /** 使用者寫在這一筆上的備註（第四期） */
+  note?: string | null;
+  note_at?: number | null;
+  /** 存了剪貼簿原樣時的項目數（多選兩張圖是 2）；0 表示沒有原樣 */
+  item_count?: number;
+  /** 原樣沒存的原因（例如超過每筆上限） */
+  raw_note?: string | null;
 }
 
 export interface PinGroup {
@@ -91,6 +104,8 @@ export interface Status {
   ocr_backlog: number;
   pins_open: number;
   onboarded: boolean;
+  /** 有沒有螢幕錄製權限（框選截圖） */
+  screen_capture: boolean;
 }
 
 export interface Settings {
@@ -101,6 +116,20 @@ export interface Settings {
   summary_auto: boolean;
   summary_time: string;
   summary_model: string;
+  /** 日報用的模型服務 */
+  llm_provider: "ollama" | "openai" | "anthropic";
+  /** 服務網址；空字串用預設值 */
+  llm_base_url: string;
+  /** 允許送到雲端模型（預設關） */
+  llm_allow_cloud: boolean;
+  /** 看圖模型；空字串不描述圖片 */
+  vision_model: string;
+  /** 框選截圖快捷鍵；空字串不用 */
+  capture_hotkey: string;
+  /** 把剪貼簿釘到螢幕的快捷鍵；空字串不用 */
+  pin_clipboard_hotkey: string;
+  /** 截圖存檔資料夾；空字串是桌面 */
+  capture_save_dir: string;
   summary_out_dir: string;
   python_path: string;
   panel_limit: number;
@@ -131,6 +160,21 @@ export interface SummaryInfo {
   auto: boolean;
   time: string;
   model: string;
+  /** 日報檔的各區塊；還沒有檔案時是 null */
+  note: DayNote | null;
+}
+
+/** 日報檔拆成的區塊：模型總結、我的筆記、重點片段（第四期）。 */
+export interface DayNote {
+  header: string;
+  model: string | null;
+  model_edited: boolean;
+  notes: string;
+  marked: string;
+  extra: string;
+  legacy: boolean;
+  /** 複製用、沒有標記的 Markdown */
+  plain: string;
 }
 
 export interface ImportStats {

@@ -1,5 +1,5 @@
 // 瀏覽器示範模式用的假資料與假後端（只在 npm run dev 直接開網頁時使用）。
-import type { Clip, DayEntry, DayInfo, Kind, PinGroup, Settings, Status, SummaryInfo } from "./types";
+import type { Clip, DayEntry, DayInfo, DayNote, Kind, PinGroup, Settings, Status, SummaryInfo } from "./types";
 
 const now = Date.now();
 const min = 60_000;
@@ -44,7 +44,7 @@ let clips: Clip[] = [
   clip(10, "code", "docker compose -f docker-compose.dev.yml up -d", "iTerm2", 1500, { pinned: true, pin_slot: 2, pin_group: 1, pin_group_name: "RMS" }),
   clip(14, "code", "kubectl -n rms logs deploy/rms-web --tail=200", "iTerm2", 1900, { pinned: true, pin_slot: 3, pin_group: 1, pin_group_name: "RMS" }),
   clip(11, "text", "收到，我這邊確認後再回覆你。", "LINE", 1600, { pinned: true, pin_slot: 4, pin_group: 2, pin_group_name: "常用回覆" }),
-  clip(1, "code", "kubectl -n demo rollout restart deploy/web", "iTerm2", 3, { copy_count: 4 }),
+  clip(1, "code", "kubectl -n demo rollout restart deploy/web", "iTerm2", 3, { copy_count: 4, item_count: 1, note: "部署卡住時先跑這個", note_at: now - 2 * min }),
   clip(2, "text", "明天 10 點跟 PM 對報表的匯出欄位", "Slack", 12, { has_rich: true }),
   clip(3, "image", "", "Chrome", 25, {
     image: { path: svg(1440, 900), thumb: svg(256, 160), width: 1440, height: 900, bytes: 312_000 },
@@ -82,6 +82,7 @@ let status: Status = {
   ocr_backlog: 0,
   pins_open: 0,
   onboarded: true,
+  screen_capture: true,
 };
 
 let groups: PinGroup[] = [
@@ -114,6 +115,13 @@ let settings: Settings = {
   summary_auto: true,
   summary_time: "23:50",
   summary_model: "qwen2.5:7b",
+  llm_provider: "ollama",
+  llm_base_url: "",
+  llm_allow_cloud: false,
+  vision_model: "",
+  capture_hotkey: "Control+Shift+CommandOrControl+A",
+  pin_clipboard_hotkey: "F3",
+  capture_save_dir: "",
   summary_out_dir: "",
   python_path: "",
   panel_limit: 200,
@@ -133,11 +141,7 @@ export function on(event: string, cb: (p: unknown) => void): () => void {
   return () => listeners.get(event)?.delete(cb);
 }
 
-const SUMMARY_MD = `# 2026-12-23 剪貼簿日報
-
-> 42 筆文字、3 張圖片，遮蔽敏感字串 1 處。模型：qwen2.5:7b
-
-## 今天做了什麼
+const SUMMARY_MODEL = `## 今天做了什麼
 - 重啟 demo 環境的 web 服務並確認部署狀態 [#1]
 - 查 12/16 之後的訂單狀態，匯出報表給 PM [#5][#7][#2]
 - 處理表單送出時的必填欄位錯誤 [#3]
@@ -147,17 +151,50 @@ const SUMMARY_MD = `# 2026-12-23 剪貼簿日報
 - 訂單狀態查詢 SQL [#5]
 
 ## 待辦或未完成
-- 明天 10 點跟 PM 對報表的匯出欄位 [#2]
-`;
+- 明天 10 點跟 PM 對報表的匯出欄位 [#2]`;
+
+// 示範用的日報檔（第四期：分成模型總結、我的筆記、重點片段）
+const isoToday = () => dayStr(0);
+const notes = new Map<string, Omit<DayNote, "plain">>([
+  [isoToday(), {
+    header: `# ${isoToday()} 剪貼簿日報\n\n> 42 筆文字、3 張圖片，遮蔽敏感字串 1 處。模型：qwen2.5:7b`,
+    model: SUMMARY_MODEL,
+    model_edited: false,
+    notes: "結論：表單錯誤是後端少驗一個欄位，明天補測試。\n- 報表欄位等 PM 回覆",
+    marked: "- `kubectl -n demo rollout restart deploy/web` — 部署卡住時先跑這個 [#1]",
+    extra: "",
+    legacy: false,
+  }],
+]);
+function dayNote(date: string) {
+  if (!notes.has(date)) {
+    notes.set(date, { header: `# ${date} 剪貼簿日報\n\n> 還沒產生總結。`, model: null, model_edited: false, notes: "", marked: "", extra: "", legacy: false });
+  }
+  return notes.get(date)!;
+}
+function plain(d: Omit<DayNote, "plain">): string {
+  const parts = [d.header, d.model ?? "", d.notes ? `## 我的筆記\n\n${d.notes}` : "", d.marked ? `## 重點片段（我加了備註的）\n\n${d.marked}` : "", d.extra];
+  return parts.filter((p) => p.trim()).join("\n\n") + "\n";
+}
 
 export async function handle(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
   switch (cmd) {
+    case "llm_key_status":
+      return false;
+    case "llm_set_key":
+      return undefined;
+    case "llm_test":
+      return "可以用 · 回應 0.3 秒（示範）";
+    case "llm_is_local": {
+      const u = String(args.baseUrl ?? "");
+      return u === "" ? args.provider === "ollama" : /localhost|127\.|192\.168\.|10\.|\.local/.test(u);
+    }
     case "search": {
       const q = String(args.query ?? "").toLowerCase().trim();
       const kind = args.kind as Kind | "shot" | null;
       return clips
         .filter((c) => !kind || (kind === "shot" ? c.shot : c.kind === kind))
-        .filter((c) => !q || q.split(/\s+/).every((t) => (c.body + " " + c.title + " " + (c.ocr ?? "") + " " + (c.source_app ?? "")).toLowerCase().includes(t)))
+        .filter((c) => !q || q.split(/\s+/).every((t) => (c.body + " " + c.title + " " + (c.ocr ?? "") + " " + (c.source_app ?? "") + " " + (c.note ?? "")).toLowerCase().includes(t)))
         .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.pinned ? (a.pin_slot ?? 0) - (b.pin_slot ?? 0) : b.last_seen - a.last_seen));
     }
     case "get_clip":
@@ -252,14 +289,38 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
     }
     case "reveal_ocr":
       return clips.find((x) => x.id === args.id)?.ocr ?? null;
+    case "tidy_options": {
+      // 示範用的粗略判斷；真正的規則在 pastes-core 的 tidy.rs
+      const c = clips.find((x) => x.id === args.id);
+      if (!c || c.kind === "image" || c.kind === "file" || c.redacted) return [];
+      const b = c.body.trim();
+      const out: { id: string; label: string }[] = [];
+      if (/^[[{]/.test(b)) {
+        out.push({ id: "json_pretty", label: "整理：JSON 排版" }, { id: "json_minify", label: "整理：JSON 壓成一行" });
+      }
+      if (/^select\b/i.test(b)) out.push({ id: "sql", label: "整理：SQL 排版" });
+      if (b.includes("\t")) out.push({ id: "table_md", label: "整理：轉 Markdown 表格" }, { id: "table_csv", label: "整理：轉 CSV" });
+      if (b.split("\n").length > 1) out.push({ id: "join", label: "整理：合併成一行" });
+      return out;
+    }
+    case "paste_tidied":
+      if (args.mode === "copy") return { pasted: false, copied: true, message: "已複製整理後的內容" };
+      return status.accessibility
+        ? { pasted: true, copied: true, message: "已貼上（示範）" }
+        : { pasted: false, copied: true, message: "已複製，按 ⌘V 貼上。給輔助使用權限後可直接貼上。" };
     case "copy_ocr":
       return "已複製圖中文字（示範）";
     case "reset_ocr":
       return 0;
     case "pin_image":
       return "pin-1";
-    case "pin_clip":
-      return clips.find((x) => x.id === 3) ?? null;
+    case "pin_clip": {
+      // 示範頁可以用 ?id= 換成別種紀錄（文字、顏色卡片）
+      const want = Number(new URLSearchParams(location.search).get("id") ?? 3);
+      return clips.find((x) => x.id === want) ?? null;
+    }
+    case "pin_alpha":
+      return 0.9;
     case "pin_close":
     case "pin_close_all":
       return null;
@@ -291,12 +352,52 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
       return settings;
     case "import_legacy":
       return { days: 12, files: 340, new_clips: 301, merged: 39, skipped: 2, already: 0, errors: [] };
+    case "clip_set_note": {
+      const c = clips.find((x) => x.id === args.id);
+      if (!c) throw "這筆紀錄已經不在了";
+      const t = String(args.note ?? "").trim();
+      c.note = t || null;
+      c.note_at = t ? Date.now() : null;
+      emit("clips-changed", c.id);
+      return null;
+    }
+    case "daynote_save_notes": {
+      const d = dayNote(String(args.date));
+      const base = args.base as string | null;
+      if (!args.force && base !== null && base !== undefined && d.notes.trim() !== base.trim() && d.notes.trim() !== String(args.notes ?? "").trim())
+        throw "conflict:日報檔裡的「我的筆記」在別處改過了";
+      d.notes = String(args.notes ?? "").trimEnd();
+      return { ...d, plain: plain(d) };
+    }
+    case "daynote_save_model": {
+      const d = dayNote(String(args.date));
+      d.model = String(args.model ?? "").trim();
+      d.model_edited = true;
+      return { ...d, plain: plain(d) };
+    }
+    case "summary_run": {
+      const date = String(args.date);
+      const d = dayNote(date);
+      if (d.model_edited && !args.overwrite) {
+        setTimeout(() => emit("summary-status", { date, status: "edited", message: "模型總結被手動改過，沒有重新產生" }), 100);
+        return null;
+      }
+      emit("summary-status", { date, status: "running", message: null });
+      setTimeout(() => {
+        d.model = SUMMARY_MODEL;
+        d.model_edited = false;
+        emit("summary-status", { date, status: "ok", message: null });
+      }, 800);
+      return null;
+    }
     case "summary_get": {
       const date = String(args.date);
-      const today = new Date().toISOString().slice(0, 10);
+      const today = isoToday();
+      const note = notes.get(date) ?? null;
       const info: SummaryInfo = {
         date,
-        markdown: date === today ? SUMMARY_MD : null,
+        markdown: note?.model ? plain(note) : null,
+        note: note ? { ...note, plain: plain(note) } : null,
         path: `~/Documents/pastes-daily/${date}.md`,
         row: date === today ? { date, model: "qwen2.5:7b", path: null, created_at: Date.now() - 3 * 3600_000, clip_count: 42, status: "ok", message: null } : null,
         running: false,

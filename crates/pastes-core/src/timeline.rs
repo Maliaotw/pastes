@@ -102,7 +102,7 @@ pub fn summary_headline(md: &str, max: usize) -> Option<String> {
             in_section = h.contains("今天做了什麼");
             continue;
         }
-        if t.is_empty() || t.starts_with('#') || t.starts_with('>') {
+        if t.is_empty() || t.starts_with('#') || t.starts_with('>') || t.starts_with("<!--") {
             continue;
         }
         let bullet = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| {

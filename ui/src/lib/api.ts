@@ -1,6 +1,6 @@
 // 前端呼叫後端的唯一入口。在 Tauri 裡用 invoke；直接用瀏覽器開（npm run dev）時改用示範資料，
 // 方便調整畫面，不必每次都建置 App。
-import type { Clip, DayEntry, DayInfo, ExportResult, Filter, ImportStats, PasteMode, PasteResult, PinGroup, Settings, Status, SummaryInfo } from "./types";
+import type { Clip, DayEntry, DayInfo, ExportResult, Filter, ImportStats, PasteMode, PasteResult, PinGroup, Settings, Status, SummaryInfo, DayNote, TidyOption } from "./types";
 import * as mock from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -17,6 +17,8 @@ export const api = {
   getClip: (id: number) => call<Clip | null>("get_clip", { id }),
   reveal: (id: number) => call<string | null>("reveal", { id }),
   paste: (id: number, mode: PasteMode) => call<PasteResult>("paste", { id, mode }),
+  tidyOptions: (id: number) => call<TidyOption[]>("tidy_options", { id }),
+  pasteTidied: (id: number, op: string, mode: "paste" | "copy") => call<PasteResult>("paste_tidied", { id, op, mode }),
   pasteSlot: (slot: number, mode: PasteMode) => call<PasteResult>("paste_slot", { slot, mode }),
   setPinned: (id: number, pinned: boolean) => call<void>("set_pinned", { id, pinned }),
   deleteClip: (id: number) => call<void>("delete_clip", { id }),
@@ -32,7 +34,16 @@ export const api = {
   saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
   importLegacy: (path?: string) => call<ImportStats>("import_legacy", { path: path ?? null }),
   summaryGet: (date: string) => call<SummaryInfo>("summary_get", { date }),
-  summaryRun: (date: string) => call<void>("summary_run", { date }),
+  summaryRun: (date: string, overwrite = false) => call<void>("summary_run", { date, overwrite }),
+  // 第四期：備註與日報筆記
+  setNote: (id: number, note: string) => call<void>("clip_set_note", { id, note }),
+  saveDayNotes: (date: string, notes: string, base: string | null, force = false) =>
+    call<DayNote>("daynote_save_notes", { date, notes, base, force }),
+  saveDayModel: (date: string, model: string) => call<DayNote>("daynote_save_model", { date, model }),
+  llmKeyStatus: (provider: string) => call<boolean>("llm_key_status", { provider }),
+  llmSetKey: (provider: string, key: string) => call<void>("llm_set_key", { provider, key }),
+  llmTest: (settings: Settings) => call<string>("llm_test", { settings }),
+  llmIsLocal: (provider: string, baseUrl: string) => call<boolean>("llm_is_local", { provider, baseUrl }),
   revealInFinder: (path: string) => call<void>("reveal_in_finder", { path }),
   // 第二期
   setShot: (id: number, shot: boolean) => call<void>("set_shot", { id, shot }),
@@ -53,6 +64,8 @@ export const api = {
   pinImage: (id: number) => call<string>("pin_image", { id }),
   pinClip: () => call<Clip | null>("pin_clip"),
   pinClose: () => call<void>("pin_close"),
+  requestScreenCapture: () => call<boolean>("request_screen_capture"),
+  pinAlpha: (delta: number) => call<number>("pin_alpha", { delta }),
   pinCloseAll: () => call<void>("pin_close_all"),
   finishOnboarding: () => call<Settings>("finish_onboarding"),
 };

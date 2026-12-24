@@ -18,6 +18,14 @@ pub struct Settings {
     /// 每晚產生的時間，HH:MM。
     pub summary_time: String,
     pub summary_model: String,
+    /// 日報用的模型服務：ollama（本機，預設）、openai（OpenAI 相容 API）、anthropic（Claude）。
+    pub llm_provider: String,
+    /// 服務網址，空字串表示用這種服務的預設網址（見 llm::default_base_url）。
+    pub llm_base_url: String,
+    /// 允許把剪貼簿內容送到雲端模型（不是本機或內網的網址）。預設關。
+    pub llm_allow_cloud: bool,
+    /// 看圖模型（描述圖片與截圖），和日報用同一個服務；空字串表示不描述。
+    pub vision_model: String,
     /// 日報資料夾，空字串表示 ~/Documents/pastes-daily。
     pub summary_out_dir: String,
     /// python3 路徑，空字串表示自動尋找。
@@ -30,6 +38,12 @@ pub struct Settings {
     pub ocr_enabled: bool,
     /// 每日總結的做法：auto（先直接總結，要點帶來源編號的比例低於八成時改用 cluster）、direct、cluster（先分群再總結）。
     pub summary_strategy: String,
+    /// 框選截圖的快捷鍵（第三期），空字串表示不用快捷鍵。
+    pub capture_hotkey: String,
+    /// 把剪貼簿現在的內容釘到螢幕的快捷鍵（第三期），空字串表示不用。
+    pub pin_clipboard_hotkey: String,
+    /// 截圖按 ⌘S 存檔的資料夾，空字串表示桌面。
+    pub capture_save_dir: String,
     /// 已經走完首次啟動引導。
     pub onboarded: bool,
 }
@@ -44,12 +58,19 @@ impl Default for Settings {
             summary_auto: true,
             summary_time: "23:50".into(),
             summary_model: "qwen2.5:7b".into(),
+            llm_provider: "ollama".into(),
+            llm_base_url: String::new(),
+            llm_allow_cloud: false,
+            vision_model: String::new(),
             summary_out_dir: String::new(),
             python_path: String::new(),
             panel_limit: 200,
             no_summary_apps: Vec::new(),
             ocr_enabled: true,
             summary_strategy: "auto".into(),
+            capture_hotkey: "Control+Shift+CommandOrControl+A".into(),
+            pin_clipboard_hotkey: "F3".into(),
+            capture_save_dir: String::new(),
             onboarded: false,
         }
     }
@@ -72,6 +93,13 @@ impl Settings {
         }
         self.excluded_apps.retain(|s| !s.trim().is_empty());
         self.no_summary_apps.retain(|s| !s.trim().is_empty());
+        if !crate::llm::PROVIDERS.contains(&self.llm_provider.as_str()) {
+            self.llm_provider = "ollama".into();
+        }
+        self.llm_base_url = self.llm_base_url.trim().to_string();
+        self.vision_model = self.vision_model.trim().to_string();
+        self.capture_hotkey = self.capture_hotkey.trim().to_string();
+        self.pin_clipboard_hotkey = self.pin_clipboard_hotkey.trim().to_string();
         if !matches!(self.summary_strategy.as_str(), "auto" | "direct" | "cluster") {
             self.summary_strategy = "auto".into();
         }

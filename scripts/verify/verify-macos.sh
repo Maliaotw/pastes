@@ -276,9 +276,15 @@ printf 'scenario-one 倒數第二筆' | pbcopy; wait_clip 'scenario-one 倒數�
 printf 'scenario-latest 最新一筆' | pbcopy; wait_clip 'scenario-latest 最新一筆' >/dev/null
 open -a TextEdit "$OUT/work/target.rtfd"; sleep 1
 
-te_clear; open_panel; shot 09-panel; key down; key return; sleep 1.2
-t=$(te_text)
-if [ "$t" = 'scenario-one 倒數第二筆' ]; then pass 9 "⇧⌘V、↓、↵ 把第二新的一筆貼進 TextEdit 游標處"; else fail 9 "TextEdit 內容「${t}」"; fi
+te_clear; open_panel; shot 09-panel; key down; t_enter=$(now_ms); log "#9 送出 ↵（$(date +%H:%M:%S)）"; key return
+# 最多等 4 秒，記下實際多久貼上：分得出「慢」和「沒貼上」（Intel 機器上曾經在 1.2 秒後才貼上）
+t=""; t_paste=""
+for _ in $(seq 1 40); do t=$(te_text); [ -n "$t" ] && { t_paste=$(now_ms); break; }; sleep 0.1; done
+lat=${t_paste:+$((t_paste - t_enter))}
+log "#9 App 日誌：$(grep '貼上 #' "$OUT/app.err" | tail -8 | tr '\n' ' ')"
+if [ "$t" = 'scenario-one 倒數第二筆' ] && [ "${lat:-99999}" -le 1200 ]; then pass 9 "⇧⌘V、↓、↵ 把第二新的一筆貼進 TextEdit 游標處（↵ 後 ${lat} ms）"
+elif [ "$t" = 'scenario-one 倒數第二筆' ]; then fail 9 "貼上了但太慢：↵ 後 ${lat} ms 才出現（各段時間見 verify.log 的「#9 App 日誌」）"
+else fail 9 "4 秒內沒貼上，TextEdit 內容「${t}」"; fi
 
 te_front; lat=$(tmo 150 "$HBIN" latency 15 2>>"$LOG")
 stats=$(echo "$lat" | tr ' ' '\n' | sort -n | awk '{a[NR]=$1} END{printf "中位數 %s ms，最快 %s，最慢 %s", a[int((NR+1)/2)], a[1], a[NR]}')
@@ -405,8 +411,9 @@ if "$H" ax-press "$BID" 現在產生 2>>"$LOG" || "$H" ax-press "$BID" 重新產
 fi
 st=$(sql "select status||' '||coalesce(message,'') from summaries where date='$TODAY'")
 sleep 2; shot 23b-summary-done
-# 第二期起標題旁多了「在時間軸看這天的 N 筆」，先找來源按鈕的說明文字，免得按到它跳去時間軸
-cite=$({ "$H" ax-press "$BID" 這一點根據的 2>>"$LOG" || "$H" ax-press "$BID" " 筆" 2>>"$LOG"; } && echo ok); sleep 1; shot 23c-sources
+# 按來源編號的按鈕（aria-label「查看這一點根據的 n 筆原始片段」）。不能只找「 筆」：第二期日報頁還有
+# 「在時間軸看這天的 n 筆」，會跳到時間軸，接下來的 #24 就找不到「重新產生」
+cite=$("$H" ax-press "$BID" "查看這一點根據的" 2>>"$LOG" && echo ok); sleep 1; shot 23c-sources
 log "Ollama 日誌最後幾行："; tail -5 "$OUT/ollama.log" 2>/dev/null | tee -a "$LOG"
 log "日報：${st}；檔案：$(ls -l "$OUTMD" 2>&1)"
 cp "$OUTMD" "$OUT/summary-$TODAY.md" 2>/dev/null

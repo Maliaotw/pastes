@@ -2,14 +2,17 @@
 
 pub mod classify;
 pub mod legacy;
+pub mod llm;
 pub mod model;
 pub mod privacy;
 pub mod query;
 pub mod redact;
+pub mod daynote;
 pub mod export;
 pub mod settings;
 pub mod shot;
 pub mod store;
+pub mod tidy;
 pub mod timeline;
 
 pub use model::{AppInfo, Capture, ClipPayload, ClipView, ImageData, Kind};

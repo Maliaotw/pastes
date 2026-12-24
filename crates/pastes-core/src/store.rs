@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 pub const TITLE_CHARS: usize = 60;
 pub const BODY_CHARS: usize = 20_000;
 pub const THUMB_PX: u32 = 256;
@@ -50,6 +50,11 @@ const CLIPS_COLUMNS: &str = r#"
     ocr_masked    TEXT,
     ocr_status    TEXT,
     pin_group     INTEGER,
+    -- 第四期：使用者寫在這一筆上的備註、最後一次改備註的時間
+    note          TEXT,
+    note_at       INTEGER,
+    -- 格式相容：剪貼簿原樣沒存的原因（例如超過每筆上限）
+    raw_note      TEXT,
     UNIQUE(kind, hash)
 "#;
 
@@ -59,6 +64,7 @@ CREATE INDEX IF NOT EXISTS clips_unpinned_recent ON clips(pinned, last_seen DESC
 CREATE INDEX IF NOT EXISTS clips_pinned ON clips(pinned, pin_sort);
 CREATE INDEX IF NOT EXISTS clips_ocr_todo ON clips(kind, ocr_status);
 CREATE INDEX IF NOT EXISTS clips_pin_group ON clips(pin_group);
+CREATE INDEX IF NOT EXISTS clips_noted ON clips(note_at) WHERE note IS NOT NULL;
 ";
 
 const SCHEMA: &str = r#"
@@ -116,6 +122,23 @@ const V2_COLUMNS: &[(&str, &str)] = &[
     ("pin_group", "INTEGER"),
 ];
 
+/// 版本 3（第四期）加的欄位。
+const V3_COLUMNS: &[(&str, &str)] = &[("note", "TEXT"), ("note_at", "INTEGER"), ("raw_note", "TEXT")];
+
+/// blobs 裡剪貼簿原樣的格式名：`raw:<第幾個項目>:<格式>`。用前綴和其他附件分開，
+/// 既有用格式名查附件的地方（public.png、thumb、public.html…）都不會讀到它們。
+const RAW_PREFIX: &str = "raw:";
+
+fn raw_format(item: usize, ty: &str) -> String {
+    format!("{RAW_PREFIX}{item}:{ty}")
+}
+
+fn parse_raw_format(f: &str) -> Option<(usize, &str)> {
+    let rest = f.strip_prefix(RAW_PREFIX)?;
+    let (i, ty) = rest.split_once(':')?;
+    Some((i.parse().ok()?, ty))
+}
+
 /// 建立或升級 clips 表。在 open 的寫入交易裡執行，兩個程序同時打開也只會升級一次。
 fn migrate(conn: &Connection) -> Result<()> {
     let existing: Option<String> =
@@ -155,6 +178,17 @@ fn migrate(conn: &Connection) -> Result<()> {
             conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('clips', ?1)", [top])?;
         }
         Some(_) => {}
+    }
+    // 版本 3：只加欄位，不用重建表
+    let have: Vec<String> = {
+        let mut st = conn.prepare("PRAGMA table_info(clips)")?;
+        let v = st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+        v
+    };
+    for (name, def) in V3_COLUMNS {
+        if !have.iter().any(|h| h == name) {
+            conn.execute_batch(&format!("ALTER TABLE clips ADD COLUMN {name} {def}"))?;
+        }
     }
     conn.execute_batch(CLIPS_INDEXES)?;
     Ok(())
@@ -294,6 +328,12 @@ impl Store {
             }
             migrate(&conn)?;
             conn.execute_batch(SCHEMA)?;
+            // 指向不存在紀錄的事件與圖片列：App 自己刪除時外鍵會連帶刪掉，只有直接改資料庫才會留下。
+            // 它們沒有意義，清掉再做外鍵檢查；不清的話一列就讓整個資料庫打不開。
+            conn.execute_batch(
+                "DELETE FROM copy_events WHERE clip_id NOT IN (SELECT id FROM clips);
+                 DELETE FROM blobs WHERE clip_id NOT IN (SELECT id FROM clips);",
+            )?;
             let broken: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
             if broken > 0 {
                 bail!("資料庫升級後有 {broken} 筆關聯對不上，已取消升級");
@@ -345,6 +385,59 @@ impl Store {
         Ok(s)
     }
 
+    /// settings 表裡 app 以外的值（例如開著的釘圖 open_pins），JSON 字串。
+    pub fn value(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_value(&self, key: &str, value: &str) -> Result<()> {
+        anyhow::ensure!(key != "app", "app 是使用者設定，請用 save_settings");
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---------- 備註（第四期） ----------
+
+    /// 寫或改這一筆的備註；空白＝刪掉備註。回傳 None 表示沒有這筆，否則是改之前的 note_at
+    /// （那天日報的重點片段要跟著重列）。
+    pub fn set_note(&self, id: i64, note: &str, at: i64) -> Result<Option<Option<i64>>> {
+        let Some(old) = self.conn.query_row("SELECT note_at FROM clips WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional()? else {
+            return Ok(None);
+        };
+        let note = note.trim();
+        if note.is_empty() {
+            self.conn.execute("UPDATE clips SET note = NULL, note_at = NULL WHERE id = ?1", [id])?;
+        } else {
+            self.conn.execute("UPDATE clips SET note = ?2, note_at = ?3 WHERE id = ?1", params![id, note, at])?;
+        }
+        Ok(Some(old))
+    }
+
+    /// 這一筆最後一次寫備註的時間；沒有這筆或沒有備註是 None。
+    pub fn note_at(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT note_at FROM clips WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional()?.flatten())
+    }
+
+    /// 某一天的重點片段：那天寫（或最後一次改）的備註，依時間排序。
+    /// 只看寫備註的日子、不看複製的日子：常用的釘選寫了說明，不該天天出現在重點片段。
+    pub fn noted_on(&self, day: chrono::NaiveDate) -> Result<Vec<ClipView>> {
+        let (s, e) = local_day_range(day);
+        let sql = format!(
+            "SELECT {} FROM {} WHERE c.note IS NOT NULL AND c.note_at >= ?1 AND c.note_at < ?2 ORDER BY c.note_at, c.id",
+            Self::COLS,
+            Self::FROM
+        );
+        let slots = self.pin_slots()?;
+        let mut st = self.conn.prepare(&sql)?;
+        let mut v = st.query_map([s, e], |r| self.view_from_row(r, &slots))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        self.attach_blobs(&mut v)?;
+        Ok(v)
+    }
+
     // ---------- 寫入 ----------
 
     /// 存一次剪貼簿變化。呼叫前請先用 privacy::decide 判斷要不要記錄。
@@ -362,7 +455,9 @@ impl Store {
         let app_name = cap.source.name.clone().or_else(|| cap.source.bundle_id.clone());
 
         // 決定類型與 hash
-        let text = cap.text.as_deref().map(|t| t.trim_end_matches(['\r', '\n'])).filter(|t| !t.trim().is_empty());
+        // 存原樣的文字；判斷「是不是同一筆」時才忽略結尾換行（`ls` 和 `ls\n` 算同一筆）
+        let exact = cap.text.as_deref().filter(|t| !t.trim().is_empty());
+        let text = exact.map(|t| t.trim_end_matches(['\r', '\n']));
         let (kind, hash, bytes) = if !cap.files.is_empty() {
             let joined = cap.files.join("\n");
             (Kind::File, sha256_hex(&[b"file", joined.as_bytes()]), joined.len())
@@ -405,6 +500,10 @@ impl Store {
                 tx.execute("UPDATE clips SET shot = 1 WHERE id = ?1", [id])?;
             }
             tx.commit()?;
+            // 格式換成最近這一次的（同一段文字，這次可能是從別的 App 複製、帶不同格式）
+            if !skip_same_event {
+                self.replace_raw(id, &hash[..20], cap, max_image_bytes)?;
+            }
             return Ok(RecordResult { id, is_new: false, kind, note: None });
         }
 
@@ -435,8 +534,7 @@ impl Store {
 
         let stored_text: Option<String> = match kind {
             Kind::File => Some(cap.files.join("\n")),
-            Kind::Image => text.map(str::to_string),
-            _ => text.map(str::to_string),
+            _ => exact.map(str::to_string),
         };
         let (masked, redact_label, redacted) = match (&stored_text, kind) {
             (Some(t), k) if k != Kind::File => {
@@ -474,7 +572,57 @@ impl Store {
         tx.execute("INSERT INTO clips_fts(rowid, body, app) VALUES(?1, ?2, ?3)", params![id, search_body, app_name.unwrap_or_default()])?;
         tx.execute("INSERT INTO copy_events(clip_id, at, source_app) VALUES(?1, ?2, ?3)", params![id, at, cap.source.name.clone().or(cap.source.bundle_id.clone())])?;
         tx.commit()?;
+        self.replace_raw(id, short, cap, max_image_bytes)?;
         Ok(RecordResult { id, is_new: true, kind, note })
+    }
+
+    /// 存（或換掉）這一筆的剪貼簿原樣。總大小超過每筆上限時不存，記下原因；貼上時改用基本格式。
+    fn replace_raw(&mut self, id: i64, short: &str, cap: &Capture, max_bytes: usize) -> Result<()> {
+        let total: usize = cap.raw.iter().flatten().map(|(_, d)| d.len()).sum();
+        let old: Vec<(i64, String)> = {
+            let mut st = self.conn.prepare("SELECT id, path FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:%'")?;
+            let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v
+        };
+        if cap.raw.is_empty() && old.is_empty() {
+            return Ok(());
+        }
+        let mut rows: Vec<(String, PathBuf, i64)> = Vec::new();
+        let mut note = None;
+        if total > max_bytes {
+            note = Some(format!(
+                "剪貼簿格式共 {:.1} MB，超過每筆上限 {:.0} MB，只留基本格式（文字、HTML、RTF、圖片）",
+                total as f64 / 1_048_576.0,
+                max_bytes as f64 / 1_048_576.0
+            ));
+        } else {
+            // 檔名帶時間與序號：同一筆再複製時換新檔，舊檔在資料庫更新後才刪
+            // （只用毫秒的話，同一毫秒內寫兩次會同名，刪舊檔時把新檔也刪掉）
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let gen = format!("{}-{}", now_ms(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            for (i, item) in cap.raw.iter().enumerate() {
+                for (j, (ty, data)) in item.iter().enumerate() {
+                    let p = self.blob_dir().join(format!("{short}_{gen}_r{i}_{j}.bin"));
+                    fs::write(&p, data)?;
+                    rows.push((raw_format(i, ty), p, data.len() as i64));
+                }
+            }
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:%'", [id])?;
+        for (f, p, b) in &rows {
+            tx.execute("INSERT INTO blobs(clip_id, format, path, bytes) VALUES(?1, ?2, ?3, ?4)", params![id, f, p.to_string_lossy(), b])?;
+        }
+        tx.execute("UPDATE clips SET raw_note = ?2 WHERE id = ?1", params![id, note])?;
+        tx.commit()?;
+        let blob_dir = self.blob_dir();
+        for (_, p) in old {
+            let p = PathBuf::from(p);
+            if p.starts_with(&blob_dir) && !rows.iter().any(|(_, n, _)| *n == p) {
+                let _ = fs::remove_file(p);
+            }
+        }
+        Ok(())
     }
 
     fn store_image(&self, short: &str, img: &crate::model::ImageData, max_bytes: usize) -> Result<(Vec<BlobRow>, Option<String>)> {
@@ -570,22 +718,22 @@ impl Store {
         self.delete_where("c.pinned = 0 AND c.last_seen >= ?1", &[&cutoff])
     }
 
-    /// 刪除超過保留天數的紀錄；釘選的與匯入的舊資料不刪。回傳刪除筆數。
+    /// 刪除超過保留天數的紀錄；釘選的、匯入的舊資料、寫了備註的都不刪。回傳刪除筆數。
     pub fn purge(&mut self, retention_days: u32, now: i64) -> Result<usize> {
         if retention_days == 0 {
             return Ok(0);
         }
         let cutoff = now - retention_days as i64 * 86_400_000;
-        let n = self.delete_where("c.pinned = 0 AND c.keep = 0 AND c.last_seen < ?1", &[&cutoff])?;
+        let n = self.delete_where("c.pinned = 0 AND c.keep = 0 AND c.note IS NULL AND c.last_seen < ?1", &[&cutoff])?;
         // 釘選的和匯入的不受保留天數限制，它們的複製紀錄也留著，時間軸才找得到它們
-        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0 AND pinned = 0)", [cutoff])?;
+        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0 AND pinned = 0 AND note IS NULL)", [cutoff])?;
         Ok(n)
     }
 
     // ---------- 讀取 ----------
 
     pub(crate) const COLS: &'static str = "c.id, c.kind, c.text, c.masked, c.redact_label, c.source_app, c.source_bundle, c.first_seen, c.last_seen, c.copy_count, c.pinned, c.redacted, \
-                                c.shot, c.ocr, c.ocr_masked, c.ocr_status, c.pin_group, g.name";
+                                c.shot, c.ocr, c.ocr_masked, c.ocr_status, c.pin_group, g.name, c.note, c.note_at, c.raw_note";
     /// 所有讀取都從這裡選：LEFT JOIN 分組才拿得到分組名稱與排序。
     pub(crate) const FROM: &'static str = "clips c LEFT JOIN pin_groups g ON g.id = c.pin_group";
     /// 釘選的排序：未分組在最前面，再來依分組排序，同一組內依 pin_sort。⌘1–⌘9 也照這個順序。
@@ -641,6 +789,10 @@ impl Store {
             ocr_status: r.get(15)?,
             pin_group: if pinned { r.get(16)? } else { None },
             pin_group_name: if pinned { r.get(17)? } else { None },
+            note: r.get(18)?,
+            note_at: r.get(19)?,
+            item_count: 0,
+            raw_note: r.get(20)?,
         })
     }
 
@@ -657,6 +809,10 @@ impl Store {
         for row in rows {
             let (cid, format, path, w, h, b) = row?;
             let Some(v) = views.iter_mut().find(|v| v.id == cid) else { continue };
+            if let Some((item, _)) = parse_raw_format(&format) {
+                v.item_count = v.item_count.max(item as i64 + 1);
+                continue;
+            }
             match format.as_str() {
                 "public.html" | "public.rtf" => v.has_rich = true,
                 "thumb" => {
@@ -704,13 +860,16 @@ impl Store {
 
         let long: Vec<&String> = q.terms.iter().filter(|t| t.chars().count() >= 3).collect();
         let short: Vec<&String> = q.terms.iter().filter(|t| t.chars().count() < 3).collect();
-        if !long.is_empty() {
-            sql.push_str(" AND c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)");
-            args.push(Box::new(long.iter().map(|t| fts_phrase(t)).collect::<Vec<_>>().join(" AND ")));
+        // 每個字要出現在內容、來源 App，或使用者寫的備註裡
+        for t in long {
+            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?) OR c.id IN (SELECT id FROM clips WHERE note IS NOT NULL AND note LIKE ? ESCAPE '\\'))");
+            args.push(Box::new(fts_phrase(t)));
+            args.push(Box::new(like_escape(t)));
         }
         for t in short {
             // trigram 索引至少要三個字，一兩個字（常見的中文詞）改用 LIKE 掃描
-            sql.push_str(" AND c.id IN (SELECT rowid FROM clips_fts WHERE body LIKE ? ESCAPE '\\' OR app LIKE ? ESCAPE '\\')");
+            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE body LIKE ? ESCAPE '\\' OR app LIKE ? ESCAPE '\\') OR c.id IN (SELECT id FROM clips WHERE note IS NOT NULL AND note LIKE ? ESCAPE '\\'))");
+            args.push(Box::new(like_escape(t)));
             args.push(Box::new(like_escape(t)));
             args.push(Box::new(like_escape(t)));
         }
@@ -943,6 +1102,23 @@ impl Store {
     }
 
     /// 寫回剪貼簿需要的完整資料。
+    /// 整理用的內容：純文字與 HTML。圖片、檔案、遮蔽中的機密回傳 None（不提供整理）。
+    pub fn tidy_source(&self, id: i64) -> Result<Option<(String, Option<String>)>> {
+        let row: Option<(String, Option<String>, bool)> = self
+            .conn
+            .query_row("SELECT kind, text, redacted FROM clips WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let (kind, text, redacted) = row.context("找不到這筆紀錄")?;
+        let kind = Kind::parse(&kind).unwrap_or(Kind::Text);
+        let Some(text) = text.filter(|_| !redacted && !matches!(kind, Kind::Image | Kind::File)) else {
+            return Ok(None);
+        };
+        let path: Option<String> =
+            self.conn.query_row("SELECT path FROM blobs WHERE clip_id = ?1 AND format = 'public.html' ORDER BY id DESC LIMIT 1", [id], |r| r.get(0)).optional()?;
+        let html = path.and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+        Ok(Some((text, html)))
+    }
+
     pub fn payload(&self, id: i64) -> Result<ClipPayload> {
         let (kind, text): (String, Option<String>) =
             self.conn.query_row("SELECT kind, text FROM clips WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.context("找不到這筆紀錄")?;
@@ -952,10 +1128,23 @@ impl Store {
             p.files = text.clone().unwrap_or_default().lines().map(str::to_string).collect();
         }
         p.text = text;
-        let mut st = self.conn.prepare("SELECT format, path FROM blobs WHERE clip_id = ?1")?;
+        let mut st = self.conn.prepare("SELECT format, path FROM blobs WHERE clip_id = ?1 ORDER BY id")?;
+        let mut raw_ok = true;
         for row in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (format, path) = row?;
             let read = || fs::read(&path).ok();
+            if let Some((item, ty)) = parse_raw_format(&format) {
+                match read() {
+                    Some(d) => {
+                        while p.raw.len() <= item {
+                            p.raw.push(Vec::new());
+                        }
+                        p.raw[item].push((ty.to_string(), d));
+                    }
+                    None => raw_ok = false,
+                }
+                continue;
+            }
             match format.as_str() {
                 "public.html" => p.html = read(),
                 "public.rtf" => p.rtf = read(),
@@ -963,6 +1152,10 @@ impl Store {
                 "thumb" if p.png.is_none() => p.png = read(),
                 _ => {}
             }
+        }
+        // 原樣缺了任何一個檔案就整份不用，免得貼出半套格式
+        if !raw_ok || p.raw.iter().any(|i| i.is_empty()) {
+            p.raw.clear();
         }
         Ok(p)
     }

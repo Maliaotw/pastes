@@ -299,7 +299,7 @@ fn migrates_v1_database() {
     }
     let s = Store::open(d.path()).unwrap();
     let v: i64 = s.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(v, 2);
+    assert_eq!(v, 3);
     let pins = s.pinned_all().unwrap();
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].pin_slot, Some(1));
@@ -452,8 +452,11 @@ fn export_markdown_and_json() {
     s.record(&text("SELECT 1;\n-- ``` 內容有反引號", "DataGrip", t0 + 2000), MB).unwrap();
     let img = s.record(&shot_cap(60, t0 + 3000), MB).unwrap();
     s.set_ocr(img.id, Some("畫面上的錯誤訊息"), "done").unwrap();
+    s.set_note(img.id, "上線後\n第一次出現", t0 + 4000).unwrap();
     s.record(&text("前天的", "Notes", t0 - 2 * 86_400_000), MB).unwrap();
     let x = s.export(Some(today), false).unwrap();
+    assert_eq!(x.items.iter().find(|i| i.id == img.id).unwrap().note.as_deref(), Some("上線後\n第一次出現"));
+    assert!(crate::export::to_markdown(&x).contains("✎ 上線後 第一次出現"), "匯出帶備註");
     assert_eq!(x.items.len(), 3);
     let md = crate::export::to_markdown(&x);
     assert!(md.contains("# pastes 匯出："));
@@ -481,4 +484,197 @@ fn settings_roundtrip_phase2_fields() {
     assert_eq!(saved.summary_strategy, "auto");
     assert!(s.settings().unwrap().onboarded);
     let _ = Settings::default();
+}
+
+/// 穩定期：資料庫裡有指向不存在紀錄的事件或圖片列（只有直接改資料庫才會出現，App 自己刪除會連帶刪掉）。
+/// 原本每次打開都做外鍵檢查，有一列就整個打不開、App 無聲結束；這種列沒有意義，打開時清掉，真的資料不動。
+#[test]
+fn orphan_rows_are_cleaned_instead_of_blocking_open() {
+    let d = tempfile::tempdir().unwrap();
+    let keep_id = {
+        let mut s = Store::open(d.path()).unwrap();
+        let a = s.record(&text("留著的紀錄", "Terminal", now_ms()), 1 << 20).unwrap();
+        s.conn().execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        s.conn().execute("INSERT INTO copy_events(clip_id, at, source_app) VALUES(9999, 1, 'x')", []).unwrap();
+        s.conn().execute("INSERT INTO blobs(clip_id, format, path) VALUES(9999, 'public.png', '/nonexistent.png')", []).unwrap();
+        a.id
+    };
+    let s = Store::open(d.path()).expect("有孤兒列也要打得開");
+    let orphans: i64 = s
+        .conn()
+        .query_row("SELECT (SELECT COUNT(*) FROM copy_events WHERE clip_id = 9999) + (SELECT COUNT(*) FROM blobs WHERE clip_id = 9999)", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(orphans, 0);
+    assert!(s.get(keep_id).unwrap().is_some(), "真的紀錄還在");
+    let events: i64 = s.conn().query_row("SELECT COUNT(*) FROM copy_events WHERE clip_id = ?1", [keep_id], |r| r.get(0)).unwrap();
+    assert_eq!(events, 1, "真的紀錄的複製事件還在");
+}
+
+#[test]
+fn key_values_do_not_touch_user_settings() {
+    let (d, s) = store();
+    assert_eq!(s.value("open_pins").unwrap(), None);
+    s.set_value("open_pins", "[1]").unwrap();
+    s.set_value("open_pins", "[2]").unwrap();
+    assert!(s.set_value("app", "{}").is_err(), "使用者設定只能經過 save_settings");
+    drop(s);
+    let s = Store::open(d.path()).unwrap();
+    assert_eq!(s.value("open_pins").unwrap().as_deref(), Some("[2]"));
+    assert_eq!(s.settings().unwrap(), Settings::default());
+}
+
+#[test]
+fn clip_notes_search_retention_and_day() {
+    let (_d, mut s) = store();
+    let now = now_ms();
+    let old = now - 100 * 86_400_000;
+    let a = s.record(&text("kubectl rollout restart deploy/api", "iTerm2", old), MB).unwrap().id;
+    let b = s.record(&text("另一筆很久以前", "iTerm2", old), MB).unwrap().id;
+    assert_eq!(s.set_note(a, "  修好 api 卡住的方法  ", old + 1000).unwrap(), Some(None), "第一次寫：之前沒有備註");
+    assert_eq!(s.set_note(99_999, "沒有這筆", now).unwrap(), None);
+    let v = s.get(a).unwrap().unwrap();
+    assert_eq!(v.note.as_deref(), Some("修好 api 卡住的方法"));
+    assert_eq!(v.note_at, Some(old + 1000));
+    // 搜尋會找到備註裡的字：長字（trigram）與一兩個字
+    assert_eq!(q(&s, "卡住的方法"), vec![v.title.clone()]);
+    assert_eq!(q(&s, "api 修好"), vec![v.title.clone()]);
+    assert_eq!(q(&s, "rollout 方法"), vec![v.title.clone()], "內容與備註各中一個字也算");
+    // 那天的重點片段
+    let day = chrono::DateTime::from_timestamp_millis(old).unwrap().with_timezone(&chrono::Local).date_naive();
+    let noted = s.noted_on(day).unwrap();
+    assert_eq!(noted.iter().map(|c| c.id).collect::<Vec<_>>(), vec![a]);
+    assert!(s.noted_on(day + chrono::Duration::days(1)).unwrap().is_empty());
+    // 今天又複製了這一筆：備註不是今天寫的，不列進今天的重點片段（常用的釘選不該天天出現）
+    s.record(&text("kubectl rollout restart deploy/api", "iTerm2", now - 1000), MB).unwrap();
+    let today = chrono::Local::now().date_naive();
+    assert!(s.noted_on(today).unwrap().is_empty());
+    assert_eq!(s.note_at(a).unwrap(), Some(old + 1000));
+    // 寫了備註的不會被保留天數刪掉，複製紀錄也留著
+    assert_eq!(s.purge(90, now).unwrap(), 1);
+    assert!(s.get(b).unwrap().is_none());
+    assert!(s.get(a).unwrap().is_some());
+    let ev: i64 = s.conn().query_row("SELECT COUNT(*) FROM copy_events WHERE clip_id = ?1", [a], |r| r.get(0)).unwrap();
+    assert_eq!(ev, 2, "很久以前那次和今天這次");
+    // 清掉備註＝空白
+    assert_eq!(s.set_note(a, "   ", now).unwrap(), Some(Some(old + 1000)), "回傳改之前寫備註的時間");
+    let v = s.get(a).unwrap().unwrap();
+    assert!(v.note.is_none() && v.note_at.is_none());
+    assert!(q(&s, "卡住的方法").is_empty());
+    assert!(s.noted_on(day).unwrap().is_empty());
+}
+
+#[test]
+fn migrates_v2_database_adds_note_columns() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        let s = Store::open(d.path()).unwrap();
+        s.conn().execute_batch("DROP INDEX clips_noted; ALTER TABLE clips DROP COLUMN note; ALTER TABLE clips DROP COLUMN note_at; PRAGMA user_version = 2;").unwrap();
+    }
+    let mut s = Store::open(d.path()).unwrap();
+    let v: i64 = s.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(v, 3);
+    let id = s.record(&text("升級後寫備註", "A", now_ms()), MB).unwrap().id;
+    assert!(s.set_note(id, "可以", now_ms()).unwrap().is_some());
+    drop(s);
+    Store::open(d.path()).unwrap();
+}
+
+fn raw_cap(text: &str, extra: &[(&str, &[u8])], at: i64) -> Capture {
+    let mut c = text_cap_raw(text, at);
+    c.raw[0].extend(extra.iter().map(|(t, d)| (t.to_string(), d.to_vec())));
+    c
+}
+
+fn text_cap_raw(text: &str, at: i64) -> Capture {
+    let mut c = self::text(text, "Excel", at);
+    c.raw = vec![vec![("public.utf8-plain-text".into(), text.as_bytes().to_vec())]];
+    c
+}
+
+#[test]
+fn raw_formats_roundtrip_and_latest_wins() {
+    let (d, mut s) = store();
+    let t0 = now_ms() - 10_000;
+    // 結尾帶換行與 CRLF 的表格：文字照原樣存，原生格式一起存
+    let tsv = "品項\t數量\r\n咖啡\t3\r\n";
+    let id = s.record(&raw_cap(tsv, &[("com.microsoft.Biff12", &[1, 2, 3]), ("public.html", b"<table></table>")], t0), MB).unwrap().id;
+    let p = s.payload(id).unwrap();
+    assert_eq!(p.text.as_deref(), Some(tsv), "文字原樣，不砍結尾換行");
+    assert_eq!(p.raw.len(), 1);
+    assert_eq!(p.raw[0].iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["public.utf8-plain-text", "com.microsoft.Biff12", "public.html"]);
+    assert_eq!(p.raw[0][1].1, vec![1, 2, 3]);
+    let v = s.get(id).unwrap().unwrap();
+    assert_eq!((v.item_count, v.raw_note.clone()), (1, None));
+    assert_eq!(v.title, "品項\t數量", "列表標題照舊");
+    assert!(v.image.is_none() && !v.has_rich, "原樣不會被當成圖片或基本富文本");
+    // 同一段文字（只差結尾換行）從 Numbers 再複製：還是同一筆，格式換成這一次的，舊檔刪掉
+    let old_files: Vec<String> = s.conn().prepare("SELECT path FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:%'").unwrap()
+        .query_map([id], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+    let again = s.record(&raw_cap("品項\t數量\r\n咖啡\t3", &[("com.apple.iWork.TSPNativeData", &[9; 10])], t0 + 1000), MB).unwrap();
+    assert_eq!((again.id, again.is_new), (id, false));
+    let p = s.payload(id).unwrap();
+    assert_eq!(p.raw[0].iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["public.utf8-plain-text", "com.apple.iWork.TSPNativeData"]);
+    assert!(old_files.iter().all(|f| !std::path::Path::new(f).exists()), "舊的原樣檔案刪掉了");
+    // 刪除紀錄：原樣檔案一起刪
+    let files: Vec<String> = s.conn().prepare("SELECT path FROM blobs WHERE clip_id = ?1").unwrap()
+        .query_map([id], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+    s.delete(id).unwrap();
+    assert!(files.iter().all(|f| !std::path::Path::new(f).exists()));
+    drop(d);
+}
+
+#[test]
+fn raw_multiple_items_and_size_limit() {
+    let (_d, mut s) = store();
+    let t0 = now_ms() - 10_000;
+    // 兩張圖片（多選）：都存，項目數 2
+    let mut c = Capture { image: Some(ImageData { bytes: png(20, 20), format: "png".into() }), types: vec!["public.png".into()], at_ms: t0, ..Default::default() };
+    c.raw = vec![vec![("public.png".into(), png(20, 20))], vec![("com.compuserve.gif".into(), b"GIF89a....".to_vec())]];
+    let id = s.record(&c, MB).unwrap().id;
+    let p = s.payload(id).unwrap();
+    assert_eq!(p.raw.len(), 2);
+    assert_eq!(p.raw[1][0].0, "com.compuserve.gif");
+    assert_eq!(s.get(id).unwrap().unwrap().item_count, 2);
+    assert!(p.png.is_some(), "基本格式照樣有，預覽與文字辨識用");
+    // 超過每筆上限：不存原樣，記下原因，貼上用基本格式
+    let big = vec![7u8; 2 * MB];
+    let id2 = s.record(&raw_cap("大表格", &[("com.microsoft.Biff12", &big)], t0 + 1000), MB).unwrap().id;
+    let v = s.get(id2).unwrap().unwrap();
+    assert_eq!(v.item_count, 0);
+    assert!(v.raw_note.as_deref().unwrap().contains("超過每筆上限"), "{:?}", v.raw_note);
+    let p = s.payload(id2).unwrap();
+    assert!(p.raw.is_empty());
+    assert_eq!(p.text.as_deref(), Some("大表格"));
+    // 原樣檔案被刪掉（例如手動清資料夾）：整份不用，改用基本格式
+    let f: String = s.conn().query_row("SELECT path FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:1:%'", [id], |r| r.get(0)).unwrap();
+    std::fs::remove_file(f).unwrap();
+    assert!(s.payload(id).unwrap().raw.is_empty());
+}
+
+#[test]
+fn raw_type_filter() {
+    use crate::model::keep_raw_type;
+    for t in ["public.utf8-plain-text", "com.microsoft.Biff12", "com.apple.flat-rtfd", "dyn.ah62d4rv4gu8yc6durvwwaznwmuuha2pxsvw0e55bsmwca7d3sbwu"] {
+        assert!(keep_raw_type(t), "{t}");
+    }
+    for t in ["org.nspasteboard.source", "org.nspasteboard.TransientType", "public.utf16-external-plain-text", "com.apple.pasteboard.promised-file-url", "com.apple.NSFilePromiseItemMetaData"] {
+        assert!(!keep_raw_type(t), "{t}");
+    }
+}
+
+#[test]
+fn tidy_source_text_html_and_exclusions() {
+    let (_d, mut s) = store();
+    let t0 = now_ms();
+    let mut c = text("粗體 一般", "Chrome", t0);
+    c.html = Some("<b>粗體</b> 一般".as_bytes().to_vec());
+    let id = s.record(&c, MB).unwrap().id;
+    let (t, h) = s.tidy_source(id).unwrap().unwrap();
+    assert_eq!((t.as_str(), h.as_deref()), ("粗體 一般", Some("<b>粗體</b> 一般")));
+    let opts = crate::tidy::options(crate::tidy::Source { text: Some(&t), html: h.as_deref() });
+    assert!(opts.iter().any(|o| o.id == "html_md"), "{opts:?}");
+    // 機密與圖片不整理
+    let sec = s.record(&text("OPENAI_API_KEY=sk-proj-abcdefghijklmnop1234", "VS Code", t0 + 1), MB).unwrap().id;
+    assert!(s.tidy_source(sec).unwrap().is_none());
+    assert!(s.tidy_source(99_999).is_err());
 }

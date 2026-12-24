@@ -13,13 +13,68 @@
   let saved = $state<Settings | null>(null);
   let msg = $state("");
   let err = $state("");
-  let recording = $state(false);
+  // 正在錄哪一組快捷鍵
+  type HotkeyField = "hotkey" | "capture_hotkey" | "pin_clipboard_hotkey";
+  let recording = $state<HotkeyField | null>(null);
   let newApp = $state("");
   let importPath = $state("~/.pastes");
   let importing = $state(false);
   let importResult = $state<ImportStats | null>(null);
 
   const dirty = $derived(JSON.stringify(s) !== JSON.stringify(saved));
+
+  // 模型服務
+  const PROVIDERS = [
+    { id: "ollama", name: "本機 Ollama", url: "http://localhost:11434", model: "qwen2.5:7b" },
+    { id: "openai", name: "OpenAI 相容 API（vLLM、LM Studio、OpenRouter、OpenAI）", url: "https://api.openai.com/v1", model: "例如 qwen3.8-flash-next" },
+    { id: "anthropic", name: "Claude（Anthropic API）", url: "https://api.anthropic.com", model: "例如 claude-haiku-5-5" },
+  ] as const;
+  const prov = $derived(PROVIDERS.find((p) => p.id === s?.llm_provider) ?? PROVIDERS[0]);
+  let isLocal = $state(true);
+  let hasKey = $state(false);
+  let keyInput = $state("");
+  let keyMsg = $state("");
+  let testMsg = $state("");
+  let testOk = $state(false);
+  let testing = $state(false);
+
+  $effect(() => {
+    if (!s) return;
+    const p = s.llm_provider;
+    const u = s.llm_base_url;
+    testMsg = "";
+    api.llmIsLocal(p, u).then((v) => (isLocal = v)).catch(() => (isLocal = false));
+    if (p === "ollama") hasKey = false;
+    else api.llmKeyStatus(p).then((v) => (hasKey = v)).catch(() => (hasKey = false));
+  });
+
+  async function saveKey(clear = false) {
+    if (!s) return;
+    keyMsg = "";
+    try {
+      await api.llmSetKey(s.llm_provider, clear ? "" : keyInput.trim());
+      keyInput = "";
+      hasKey = !clear;
+      keyMsg = clear ? "已從鑰匙圈刪除" : "已存進鑰匙圈";
+    } catch (e) {
+      keyMsg = String(e);
+    }
+  }
+
+  async function testLlm() {
+    if (!s) return;
+    testing = true;
+    testMsg = "";
+    try {
+      testMsg = await api.llmTest($state.snapshot(s) as Settings);
+      testOk = true;
+    } catch (e) {
+      testMsg = String(e);
+      testOk = false;
+    } finally {
+      testing = false;
+    }
+  }
 
   onMount(async () => {
     try {
@@ -52,13 +107,19 @@
     if (!recording || !s) return;
     e.preventDefault();
     if (e.key === "Escape") {
-      recording = false;
+      recording = null;
+      return;
+    }
+    // 截圖與釘剪貼簿可以用 Delete 清掉（不用這個快捷鍵）；快速面板一定要有
+    if ((e.key === "Backspace" || e.key === "Delete") && recording !== "hotkey") {
+      s[recording] = "";
+      recording = null;
       return;
     }
     const hk = eventToHotkey(e);
     if (hk) {
-      s.hotkey = hk;
-      recording = false;
+      s[recording] = hk;
+      recording = null;
     }
   }
 
@@ -123,14 +184,41 @@
 {#if status?.last_note}<div class="note">{status.last_note}</div>{/if}
 
 {#if s}
+{#snippet keycap(field: HotkeyField, what: string)}
+  <button type="button" class={["btn keycap", { "rec": recording === field }]} onclick={() => (recording = recording === field ? null : field)} onkeydown={recordKey} onblur={() => { if (recording === field) recording = null; }} aria-label={recording === field ? `請按下${what}的新快捷鍵，Esc 取消` : `${what}目前是 ${s?.[field] ? hotkeyLabel(s[field]) : "沒有設定"}，按這裡重新設定`}>
+    {recording === field ? "請按下新的快捷鍵…" : s?.[field] ? hotkeyLabel(s[field]) : "未設定"}
+  </button>
+{/snippet}
   <section>
-    <h2>叫出快速面板</h2>
+    <h2>快捷鍵</h2>
     <div class="row">
-      <button type="button" class={["btn keycap", { "rec": recording }]} onclick={() => (recording = !recording)} onkeydown={recordKey} aria-label={recording ? "請按下新的快捷鍵，Esc 取消" : `目前是 ${hotkeyLabel(s.hotkey)}，按這裡重新設定`}>
-        {recording ? "請按下新的快捷鍵…" : hotkeyLabel(s.hotkey)}
-      </button>
+      <span class="lbl">快速面板</span>
+      {@render keycap("hotkey", "快速面板")}
       <span class="hint">需要至少一個 ⌘、⌥ 或 ⌃。⌥⇧⌘V 是系統的「貼上並符合樣式」，不建議用。</span>
     </div>
+    <div class="row">
+      <span class="lbl">框選截圖</span>
+      {@render keycap("capture_hotkey", "框選截圖")}
+      <span class="hint">錄的時候按 Delete 可以不用這組快捷鍵（選單列還是可以叫）。</span>
+    </div>
+    <div class="row">
+      <span class="lbl">把剪貼簿釘到螢幕</span>
+      {@render keycap("pin_clipboard_hotkey", "把剪貼簿釘到螢幕")}
+      <span class="hint">F 鍵可以單按。MacBook 要按 fn＋F3，或在系統設定把 F 鍵設成標準功能鍵。</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>框選截圖</h2>
+    <label>存檔資料夾 <input placeholder="空白：桌面" bind:value={s.capture_save_dir} spellcheck="false" /></label>
+    <p class="hint">框好後：Enter 或 ⌘C 複製、⌘T 釘到螢幕、⌘S 存成 PNG、Esc 取消。工具列有矩形、箭頭、文字、馬賽克；C 複製游標下的顏色。</p>
+    {#if status?.platform === "macos"}
+      <div class="row">
+        <span class={{ "ok": status.screen_capture, "bad": !status.screen_capture }}>{status.screen_capture ? "已有螢幕錄製權限" : "沒有螢幕錄製權限：框選截圖拍不到其他 App 的畫面"}</span>
+        {#if !status.screen_capture}<button type="button" class="btn" onclick={async () => { await api.requestScreenCapture(); onchange(); }}>打開系統設定</button>{/if}
+      </div>
+      <p class="hint">在系統設定的「隱私權與安全性 → 螢幕與系統錄音」打開 pastes，打開後要重新啟動 pastes 才會生效。</p>
+    {/if}
   </section>
 
   <section>
@@ -158,11 +246,11 @@
           <option value={0}>永久</option>
         </select>
       </label>
-      <label>單張圖片原圖上限（MB）
+      <label>每筆上限（MB）
         <input type="number" min="1" max="500" bind:value={s.max_image_mb} />
       </label>
     </div>
-    <p class="hint">釘選的與日報不受保留天數限制。超過上限的圖片只留 256px 縮圖。</p>
+    <p class="hint">釘選的、寫了備註的不受保留天數限制。每筆上限：剪貼簿原樣（各 App 的原生格式）超過時只留文字、HTML、RTF、圖片等基本格式；圖片原圖超過時只留 256px 縮圖。</p>
     <h3>圖片文字辨識</h3>
     <label class="check"><input type="checkbox" bind:checked={s.ocr_enabled} /> 辨識圖片與截圖裡的文字，讓它們可以用字搜尋</label>
     <p class="hint">
@@ -230,7 +318,23 @@
     <div class="fields">
       <label class="check"><input type="checkbox" bind:checked={s.summary_auto} /> 每天自動產生</label>
       <label>時間 <input type="time" bind:value={s.summary_time} /></label>
-      <label>本機模型（Ollama） <input bind:value={s.summary_model} /></label>
+      <label>模型服務
+        <select bind:value={s.llm_provider}>
+          {#each PROVIDERS as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+        </select>
+      </label>
+      <label>服務網址 <input placeholder={prov.url} bind:value={s.llm_base_url} /></label>
+      <label>模型名稱 <input placeholder={prov.model} bind:value={s.summary_model} /></label>
+      {#if s.llm_provider !== "ollama"}
+        <label class="wide">API key
+          <span class="row">
+            <input type="password" autocomplete="off" placeholder={hasKey ? "已存在鑰匙圈（要換再填）" : "沒有 key 的服務可以空白"} bind:value={keyInput} />
+            <button type="button" class="btn" disabled={!keyInput.trim()} onclick={() => saveKey()}>存進鑰匙圈</button>
+            {#if hasKey}<button type="button" class="btn" onclick={() => saveKey(true)}>刪除</button>{/if}
+          </span>
+        </label>
+      {/if}
+      <label>看圖模型 <input placeholder="空白：不描述圖片" bind:value={s.vision_model} /></label>
       <label>日報資料夾 <input placeholder="~/Documents/pastes-daily" bind:value={s.summary_out_dir} /></label>
       <label>python3 路徑 <input placeholder="自動尋找" bind:value={s.python_path} /></label>
       <label>總結的做法
@@ -241,6 +345,19 @@
         </select>
       </label>
     </div>
+    <div class="row">
+      <button type="button" class="btn" disabled={testing} onclick={testLlm}>{testing ? "測試中…" : "測試連線"}</button>
+      {#if testMsg}<span class={testOk ? "ok" : "bad"} role="status">{testMsg}</span>{/if}
+      {#if keyMsg}<span class="hint" role="status">{keyMsg}</span>{/if}
+    </div>
+    {#if !isLocal}
+      <p class="hint warn">這個網址是<strong>雲端服務</strong>：剪貼簿內容會送出這台電腦。</p>
+    {/if}
+    <label class="check"><input type="checkbox" bind:checked={s.llm_allow_cloud} /> 允許把剪貼簿內容送到雲端模型</label>
+    {#if s.llm_allow_cloud}
+      <p class="hint warn">送出前會遮蔽密碼、API key 等敏感字串，但遮蔽靠規則比對，抓不到每一種敏感內容。「不寫進日報的 App」的內容不會送。</p>
+    {/if}
+    <p class="hint">本機與內網的網址（localhost、192.168.*、10.*、*.local 等）不受這個開關限制。API key 存在 macOS 鑰匙圈，不放進資料庫、日報或匯出檔。</p>
     <p class="hint">「自動」先直接總結；日報裡帶來源編號的要點不到八成時，改用「先分群再總結」重寫一次（多花一次模型時間），每一點都能點回原始片段。</p>
     <p class="hint">App 開著時才會自動產生；Mac 在那個時間睡著的話，下次開 App 會補做前一天。送給模型前會再遮蔽一次敏感字串。</p>
   </section>
@@ -292,6 +409,7 @@
   .row input { flex: 1; max-width: 420px; }
   .hint { margin: 0; font-size: 12px; color: var(--fg-3); line-height: 1.5; }
   .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .lbl { min-width: 9em; font-size: 13px; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--fg-2); }
   label.check { flex-direction: row; align-items: center; }
   input, select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg); min-height: 32px; }
@@ -304,6 +422,8 @@
   .chips button { border: 0; background: var(--bg-muted); border-radius: 999px; width: 24px; height: 24px; }
   .savebar { position: sticky; bottom: 0; z-index: 2; background: var(--bg); padding: 12px 0; display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); box-shadow: 0 -8px 12px -10px rgba(0, 0, 0, 0.25); }
   .ok { color: #15803d; font-size: 13px; }
+  label.wide { grid-column: 1 / -1; }
+  .hint.warn { color: var(--danger); }
   .bad { color: var(--danger); font-size: 13px; }
   .note { border: 1px solid var(--border); background: var(--bg-soft); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 8px; }
   .note.danger { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }

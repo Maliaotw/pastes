@@ -1,0 +1,24 @@
+{
+  "說明": "模型服務的網址算不算本機或內網（true）還是雲端（false）。pastes_daily.py 的 is_local_url 和 pastes-core 的 llm::is_local 都用這份測。",
+  "cases": [
+    ["http://localhost:11434", true],
+    ["http://127.0.0.1:8099/v1", true],
+    ["http://[::1]:8000", true],
+    ["http://192.168.68.103:8000/v1", true],
+    ["http://10.0.0.5/v1", true],
+    ["http://172.20.0.1", true],
+    ["http://172.32.0.1", false],
+    ["http://100.101.1.2:8000", true],
+    ["http://169.254.1.1", true],
+    ["http://[fd12::1]:8000", true],
+    ["http://spark-02.local:8000", true],
+    ["http://spark-02:8000", true],
+    ["HTTP://LOCALHOST:1234/v1", true],
+    ["https://vllm.appiego.com/v1", false],
+    ["https://api.openai.com/v1", false],
+    ["https://api.anthropic.com", false],
+    ["http://8.8.8.8", false],
+    ["https://localhost.evil.com", false],
+    ["", false]
+  ]
+}

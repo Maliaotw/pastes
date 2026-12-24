@@ -13,7 +13,8 @@ export type Action =
   | { type: "openMain" }
   | { type: "preview" }
   | { type: "menu" }
-  | { type: "pinScreen" };
+  | { type: "pinScreen" }
+  | { type: "note" };
 
 export interface KeyLike {
   key: string;
@@ -22,12 +23,18 @@ export interface KeyLike {
   altKey: boolean;
   ctrlKey: boolean;
   isComposing?: boolean;
+  keyCode?: number;
+}
+
+/** 輸入法選字中。WKWebView（Safari）按 Enter 確認選字時 isComposing 已經是 false，但 keyCode 是 229。 */
+export function composing(e: KeyLike): boolean {
+  return !!e.isComposing || e.keyCode === 229;
 }
 
 /** 回傳 null 表示交給輸入框（打字）。`queryEmpty`：搜尋框是空的，這時 Space 開關大預覽，有字時 Space 是打字。 */
 export function keyToAction(e: KeyLike, queryEmpty = false): Action | null {
   // 中文輸入法選字中：↵、↑↓、Esc 都是給輸入法的
-  if (e.isComposing) return null;
+  if (composing(e)) return null;
   const cmd = e.metaKey || e.ctrlKey;
   switch (e.key) {
     case "ArrowDown":
@@ -58,6 +65,7 @@ export function keyToAction(e: KeyLike, queryEmpty = false): Action | null {
   if (cmd && e.key.toLowerCase() === "k") return { type: "menu" };
   if (cmd && e.key.toLowerCase() === "t") return { type: "pinScreen" };
   if (cmd && e.key.toLowerCase() === "y") return { type: "preview" };
+  if (cmd && e.key.toLowerCase() === "e") return { type: "note" };
   if (e.key === " " && queryEmpty && !cmd && !e.altKey && !e.shiftKey) return { type: "preview" };
   return null;
 }

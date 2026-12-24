@@ -58,6 +58,23 @@ fn main() -> Result<()> {
             let r = store.record(&cap, 20 << 20)?;
             println!("{}", serde_json::to_string(&r)?);
         }
+        "add-image" => {
+            // 驗證用：把一張圖片當成剛複製的圖片記錄下來；加 --shot 等同系統截圖程式的線索
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let path = words.iter().find(|w| !w.starts_with("--")).ok_or_else(|| anyhow::anyhow!("用法：add-image <圖片> [--shot]"))?;
+            let bytes = std::fs::read(path)?;
+            let format = if path.to_lowercase().ends_with(".tiff") || path.to_lowercase().ends_with(".tif") { "tiff" } else { "png" };
+            let mut store = Store::open(&home)?;
+            let cap = Capture {
+                image: Some(pastes_core::model::ImageData { bytes, format: format.into() }),
+                screenshot_hint: words.contains(&"--shot"),
+                source: AppInfo { bundle_id: None, name: Some("pastes-cli".into()) },
+                at_ms: now_ms(),
+                ..Default::default()
+            };
+            let r = store.record(&cap, 20 << 20)?;
+            println!("{}", serde_json::to_string(&r)?);
+        }
         "days" => {
             let store = Store::open(&home)?;
             for d in store.days(None, 60)? {
@@ -82,7 +99,7 @@ fn main() -> Result<()> {
         }
         "bench" => bench(rest.trim().parse().unwrap_or(100_000))?,
         _ => {
-            eprintln!("用法：pastes-cli [--home 資料夾] import|search|stats|add|days|export|bench ...");
+            eprintln!("用法：pastes-cli [--home 資料夾] import|search|stats|add|add-image|days|export|bench ...");
             std::process::exit(2);
         }
     }

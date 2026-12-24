@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture",
+  "description": "框選截圖的蓋版層：每個螢幕一個",
+  "windows": ["cap-*"],
+  "permissions": ["core:default"]
+}

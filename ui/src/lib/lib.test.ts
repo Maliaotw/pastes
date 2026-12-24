@@ -66,7 +66,12 @@ describe("markdown", () => {
     expect(html).toContain("<p>段落</p>");
     expect(escapeHtml(`"'`)).toBe("&quot;&#39;");
   });
-  it("缺編號的段落照常顯示", () => {
+  it("重點片段一行：反引號內容與來源編號", () => {
+    const html = renderMarkdown("- `kubectl get pods` — 看狀態 [#3]");
+    expect(html).toContain("<code>kubectl get pods</code>");
+    expect(html).toContain('data-ids="3"');
+  });
+    it("缺編號的段落照常顯示", () => {
     expect(renderMarkdown("- 沒有編號的一點")).toContain("<li>沒有編號的一點</li>");
   });
 });
@@ -96,6 +101,8 @@ describe("format", () => {
     expect(hotkeyLabel("Alt+Shift+KeyC")).toBe("⌥⇧C");
     expect(eventToHotkey({ key: "V", code: "KeyV", metaKey: true, shiftKey: true, altKey: false, ctrlKey: false })).toBe("Shift+CommandOrControl+V");
     expect(eventToHotkey({ key: "Shift", code: "ShiftLeft", metaKey: false, shiftKey: true, altKey: false, ctrlKey: false })).toBeNull();
+    expect(eventToHotkey({ key: "F3", code: "F3", metaKey: false, shiftKey: false, altKey: false, ctrlKey: false })).toBe("F3");
+    expect(eventToHotkey({ key: "a", code: "KeyA", metaKey: false, shiftKey: false, altKey: false, ctrlKey: false })).toBeNull();
     expect(eventToHotkey({ key: "v", code: "KeyV", metaKey: false, shiftKey: false, altKey: false, ctrlKey: false })).toBeNull();
   });
   it("其他", () => {
@@ -128,6 +135,11 @@ describe("第二期按鍵", () => {
   it("⌘K、⌘T、⌘Y、Space", () => {
     expect(keyToAction(k("k", { metaKey: true }))).toEqual({ type: "menu" });
     expect(keyToAction(k("t", { metaKey: true }))).toEqual({ type: "pinScreen" });
+    expect(keyToAction(k("e", { metaKey: true }))).toEqual({ type: "note" });
+    expect(keyToAction(k("e"))).toBeNull(); // 沒按 ⌘ 是打字
+    // 注音／拼音按 Enter 確認選字：WKWebView 送來的 keydown 是 isComposing=false、keyCode=229，不能當成貼上
+    expect(keyToAction({ ...k("Enter"), keyCode: 229 })).toBeNull();
+    expect(keyToAction(k("Enter", { isComposing: true }))).toBeNull();
     expect(keyToAction(k("y", { metaKey: true }))).toEqual({ type: "preview" });
     // 搜尋框空白時 Space 開大預覽；有字時 Space 是打字
     expect(keyToAction(k(" "), true)).toEqual({ type: "preview" });
@@ -139,7 +151,7 @@ describe("第二期按鍵", () => {
 describe("⌘K 動作選單", () => {
   it("圖片與文字的動作不同", () => {
     const text = actionsFor(baseClip());
-    expect(text.find((a) => a.id === "pinScreen")?.disabled).toBeTruthy();
+    expect(text.find((a) => a.id === "pinScreen")?.disabled).toBeNull(); // 第三期起文字也能釘（卡片）
     expect(text.find((a) => a.id === "copyOcr")?.disabled).toBeTruthy();
     expect(text.find((a) => a.id === "plain")?.disabled).toBeNull();
     const img = actionsFor(baseClip({ kind: "image", ocr: "錯誤訊息", ocr_status: "done", shot: true }));
@@ -153,7 +165,22 @@ describe("⌘K 動作選單", () => {
     const ids = img.map((a) => a.id);
     for (const id of ["paste", "plain", "copy", "pin", "pinScreen", "copyOcr", "showInMain", "delete"]) expect(ids).toContain(id);
   });
-  it("打字篩選", () => {
+  it("整理：只列用得上的，沒有時留一列灰的說原因，還在問時不列", () => {
+    const opts = [{ id: "json_pretty", label: "整理：JSON 排版" }, { id: "join", label: "整理：合併成一行" }];
+    const list = actionsFor(baseClip(), true, opts);
+    expect(filterActions(list, "整理").map((a) => a.id)).toEqual(["tidy:json_pretty", "tidy:join"]);
+    expect(list[list.length - 1].id).toBe("delete"); // 刪除仍在最後
+    expect(actionsFor(baseClip(), true, null).some((a) => a.id.startsWith("tidy:"))).toBe(false);
+    expect(actionsFor(baseClip(), true, []).find((a) => a.id === "tidy:none")?.disabled).toBe("這筆內容沒有可以整理的地方");
+    expect(actionsFor(baseClip({ kind: "image" }), true, []).find((a) => a.id === "tidy:none")?.disabled).toBe("圖片不能整理");
+    expect(actionsFor(baseClip({ redacted: true }), true, []).find((a) => a.id === "tidy:none")?.disabled).toBe("遮蔽中的機密不整理");
+  });
+  it("寫備註：有備註時改成「改備註」", () => {
+    expect(actionsFor(baseClip()).find((a) => a.id === "note")).toMatchObject({ label: "寫備註", key: "⌘E", disabled: null });
+    expect(actionsFor(baseClip({ note: "部署用" })).find((a) => a.id === "note")?.label).toBe("改備註");
+    expect(filterActions(actionsFor(baseClip()), "備註").map((a) => a.id)).toEqual(["note"]);
+  });
+    it("打字篩選", () => {
     const all = actionsFor(baseClip({ kind: "image" }));
     expect(filterActions(all, "釘").map((a) => a.id)).toEqual(["pin", "pinScreen"]);
     expect(filterActions(all, "  ").length).toBe(all.length);

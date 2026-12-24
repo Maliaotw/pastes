@@ -13,6 +13,8 @@
 
 技術：Tauri 2（Rust）+ Svelte 5 + SQLite（FTS5 trigram 全文搜尋）+ Python 每晚總結腳本。
 
+> **整體說明與規格書：[docs/spec.md](docs/spec.md)**（功能、快捷鍵、資料、架構、驗收、限制、路線一次看完）。
+>
 > 目前在**第三期**：日報可以接其他模型服務、框選截圖與標註、釘圖完整版（見 [docs/phase3-spec.md](docs/phase3-spec.md)）。第二期之後的穩定期修了第一、二期的問題。問題清單與驗證結果見 [docs/stability.md](docs/stability.md)；每一期做了什麼見 [docs/phase1.md](docs/phase1.md)、[docs/phase2.md](docs/phase2.md)。能自動驗的用 `scripts/verify/verify-local.sh` 在 Mac 上跑，要人按鍵的見下面「手動驗收」。
 
 | 快速面板 | 每日總結 |

@@ -259,6 +259,10 @@ pub fn restore(app: &AppHandle) {
 pub fn pin_clipboard(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
     let mut cap = platform::read_capture();
+    // 密碼管理器標成機密的內容不會被讀出來，看起來是空的：先講清楚原因
+    if cap.types.iter().any(|t| pastes_core::privacy::CONCEALED_TYPES.iter().any(|c| c.eq_ignore_ascii_case(t))) {
+        return Err("剪貼簿的內容標成機密（例如密碼管理器），不能釘".into());
+    }
     if cap.is_empty() {
         return Err("剪貼簿是空的，沒有東西可以釘".into());
     }

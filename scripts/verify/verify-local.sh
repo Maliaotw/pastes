@@ -245,7 +245,11 @@ fs_after=$(WT fullscreen-on)
 log "全螢幕：全螢幕 App=${fs}/${fs_after}，面板在畫面上=${panel_on}，釘圖=${pinr} 在畫面上=${pin_on}，釘圖後面板=${panel_after}"
 if [ "$fs" != yes ]; then
   # macOS 14 起是合作式啟動：使用者正在用別的 App 時，測試 App 到不了前景、切不了全螢幕
-  skip P2-fullscreen "測試 App 沒能切成全螢幕（使用者正在用 $(osascript -e 'tell application "System Events" to name of first process whose frontmost is true' 2>/dev/null)，macOS 不讓它到前景）。電腦閒置時再跑一次"
+  if ioreg -n Root -d1 -a 2>/dev/null | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'; then
+    skip P2-fullscreen "測試 App 沒能切成全螢幕（螢幕鎖定中，App 到不了前景）。解鎖後再跑一次"
+  else
+    skip P2-fullscreen "測試 App 沒能切成全螢幕（使用者正在用 $(osascript -e 'tell application "System Events" to name of first process whose frontmost is true' 2>/dev/null)，macOS 不讓它到前景）。電腦閒置時再跑一次"
+  fi
 elif [ "$fs" = yes ] && [ "$fs_after" = yes ] && [ "$panel_on" -ge 1 ] && [ "$pin_on" -ge 1 ] && [ "$panel_after" = 0 ]; then
   pass P2-fullscreen "全螢幕 App 前景時：叫出的面板在同一個畫面上；⌘T 後面板收起、釘圖出現在全螢幕畫面上，全螢幕 App 還在前面"
 else fail P2-fullscreen "全螢幕 App=${fs}/${fs_after}，面板 ${panel_on}，釘圖（${pinr}）${pin_on}，釘圖後面板 ${panel_after}"; fi

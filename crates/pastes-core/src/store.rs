@@ -596,8 +596,10 @@ impl Store {
                 max_bytes as f64 / 1_048_576.0
             ));
         } else {
-            // 檔名帶時間：同一筆再複製時換新檔，舊檔在資料庫更新後才刪
-            let gen = now_ms();
+            // 檔名帶時間與序號：同一筆再複製時換新檔，舊檔在資料庫更新後才刪
+            // （只用毫秒的話，同一毫秒內寫兩次會同名，刪舊檔時把新檔也刪掉）
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let gen = format!("{}-{}", now_ms(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             for (i, item) in cap.raw.iter().enumerate() {
                 for (j, (ty, data)) in item.iter().enumerate() {
                     let p = self.blob_dir().join(format!("{short}_{gen}_r{i}_{j}.bin"));
@@ -616,7 +618,7 @@ impl Store {
         let blob_dir = self.blob_dir();
         for (_, p) in old {
             let p = PathBuf::from(p);
-            if p.starts_with(&blob_dir) {
+            if p.starts_with(&blob_dir) && !rows.iter().any(|(_, n, _)| *n == p) {
                 let _ = fs::remove_file(p);
             }
         }

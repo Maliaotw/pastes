@@ -351,6 +351,20 @@ impl Store {
         Ok(s)
     }
 
+    /// settings 表裡 app 以外的值（例如開著的釘圖 open_pins），JSON 字串。
+    pub fn value(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_value(&self, key: &str, value: &str) -> Result<()> {
+        anyhow::ensure!(key != "app", "app 是使用者設定，請用 save_settings");
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     // ---------- 寫入 ----------
 
     /// 存一次剪貼簿變化。呼叫前請先用 privacy::decide 判斷要不要記錄。

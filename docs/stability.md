@@ -45,7 +45,8 @@
 
 `scripts/verify/verify-local.sh`，在這台 Mac 上最後一次：
 
-- 27 項：24 pass、0 fail、3 skip。skip 的是全螢幕兩項與 P2-upgrade（這次沒給第一期的 pastes-cli；上一輪給了，通過）。P1-summary 用 `PASTES_VERIFY_MODEL=qwen3-coder:30b`。
+- 12-24 第三期 B 做完後：41 項，38 pass、0 fail、3 skip。skip 的是全螢幕兩項（螢幕鎖定中，測試 App 到不了前景）與 P1-summary（這次沒給本機模型；上一輪用 `PASTES_VERIFY_MODEL=qwen3-coder:30b` 通過）。
+- 螢幕鎖定或顯示器關掉時，macOS 把所有視窗當成看不見，網頁的計時器會被延後很久。第三期的框選項目因此只用微任務等待，鎖定中也能跑。
 - 驗證不到、要人按鍵或看畫面的，整理在 README「手動驗收」。
 
 ## 和規格不同的地方

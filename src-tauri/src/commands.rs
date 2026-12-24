@@ -169,6 +169,7 @@ pub fn build_status(state: &AppState) -> Res<Status> {
         paused_forever: rt.paused_until == Some(PAUSE_FOREVER),
         ignore_next: rt.ignore_next,
         accessibility: platform::accessibility_trusted(),
+        screen_capture: platform::screen_capture_allowed(),
         hotkey,
         today: stats.today,
         total: stats.total,
@@ -252,6 +253,12 @@ pub fn take_page(state: State<AppState>) -> Res<Option<String>> {
 }
 
 #[tauri::command]
+pub fn request_screen_capture() -> Res<bool> {
+    platform::request_screen_capture();
+    Ok(platform::screen_capture_allowed())
+}
+
+#[tauri::command]
 pub fn request_accessibility() -> Res<bool> {
     platform::request_accessibility();
     Ok(platform::accessibility_trusted())
@@ -265,12 +272,30 @@ pub fn get_settings(state: State<AppState>) -> Res<Settings> {
 #[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Res<Settings> {
     let old = state.store().settings().map_err(err)?;
-    if old.hotkey != settings.hotkey {
+    let settings = settings.sanitized();
+    let (old_hk, new_hk) = (crate::hotkeys(&old), crate::hotkeys(&settings));
+    if old_hk != new_hk {
+        let mut seen = std::collections::HashSet::new();
+        for (what, hk) in &new_hk {
+            let id = hk.parse::<tauri_plugin_global_shortcut::Shortcut>().map(|s| s.id()).map_err(|e| format!("{what}快捷鍵 {hk} 看不懂：{e}"))?;
+            if !seen.insert(id) {
+                return Err(format!("{what}快捷鍵 {hk} 和另一組重複了"));
+            }
+        }
         let gs = app.global_shortcut();
-        let _ = gs.unregister(old.hotkey.as_str());
-        if let Err(e) = gs.register(settings.hotkey.as_str()) {
-            let _ = gs.register(old.hotkey.as_str());
-            return Err(format!("快捷鍵 {} 無法使用：{e}", settings.hotkey));
+        for (_, hk) in &old_hk {
+            let _ = gs.unregister(hk.as_str());
+        }
+        for (what, hk) in &new_hk {
+            if let Err(e) = gs.register(hk.as_str()) {
+                for (_, h) in &new_hk {
+                    let _ = gs.unregister(h.as_str());
+                }
+                for (_, h) in &old_hk {
+                    let _ = gs.register(h.as_str());
+                }
+                return Err(format!("{what}快捷鍵 {hk} 無法使用：{e}"));
+            }
         }
     }
     let saved = state.store().save_settings(&settings).map_err(err)?;
@@ -558,16 +583,74 @@ pub fn pin_clip(window: tauri::WebviewWindow, state: State<AppState>) -> Res<Opt
 
 #[tauri::command]
 pub fn pin_close(app: AppHandle, window: tauri::WebviewWindow) -> Res<()> {
-    app.state::<AppState>().rt().pins.remove(window.label());
+    {
+        let state = app.state::<AppState>();
+        let mut rt = state.rt();
+        rt.pins.remove(window.label());
+        rt.pin_alpha.remove(window.label());
+    }
     let _ = window.destroy();
+    crate::pin::save_soon(&app);
     tray::refresh(&app);
     Ok(())
+}
+
+/// ⌥＋滾輪調透明度；回傳新的透明度。
+#[tauri::command]
+pub fn pin_alpha(app: AppHandle, window: tauri::WebviewWindow, delta: f64) -> Res<f64> {
+    crate::pin::change_alpha(&app, window.label(), delta)
 }
 
 #[tauri::command]
 pub fn pin_close_all(app: AppHandle) -> Res<()> {
     crate::pin::close_all(&app);
     Ok(())
+}
+
+// 第三期：框選截圖
+
+#[tauri::command]
+pub fn capture_start(app: AppHandle) -> Res<()> {
+    crate::capture::start(&app)
+}
+
+/// 框選層問自己是哪個螢幕。
+#[tauri::command]
+pub fn capture_info(window: tauri::WebviewWindow, state: State<AppState>) -> Res<crate::capture::Screen> {
+    state.rt().capture.get(window.label()).cloned().ok_or_else(|| "框選已經結束".into())
+}
+
+/// 這個螢幕的截圖（PNG 原始位元組，不轉 base64）。
+#[tauri::command]
+pub fn capture_image(window: tauri::WebviewWindow, state: State<AppState>) -> Res<tauri::ipc::Response> {
+    let file = state.rt().capture.get(window.label()).map(|s| s.file.clone()).ok_or("框選已經結束")?;
+    std::fs::read(&file).map(tauri::ipc::Response::new).map_err(err)
+}
+
+#[tauri::command]
+pub fn capture_show(app: AppHandle, window: tauri::WebviewWindow) -> Res<()> {
+    crate::capture::show(&app, window.label());
+    Ok(())
+}
+
+/// 框好的圖片：請求內容是 PNG 原始位元組，標頭 x-action 是 copy、pin 或 save。
+#[tauri::command]
+pub fn capture_finish(app: AppHandle, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let action = request.headers().get("x-action").and_then(|v| v.to_str().ok()).unwrap_or("copy").to_string();
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else { return Err("沒有收到圖片".into()) };
+    crate::capture::finish(&app, &action, png.clone())
+}
+
+#[tauri::command]
+pub fn capture_cancel(app: AppHandle) -> Res<()> {
+    crate::capture::close(&app, true);
+    Ok(())
+}
+
+/// 框選層按 C：複製游標下的色碼並結束框選（色碼照常記成一筆「顏色」）。
+#[tauri::command]
+pub fn capture_copy_text(app: AppHandle, text: String) -> Res<()> {
+    crate::capture::copy_text(&app, &text)
 }
 
 // 首次啟動引導

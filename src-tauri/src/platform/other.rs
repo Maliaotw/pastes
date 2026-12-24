@@ -148,3 +148,13 @@ pub fn panel_is_nonactivating(_win: &tauri::WebviewWindow) -> bool {
 }
 
 pub fn make_key_without_activating(_win: &tauri::WebviewWindow) {}
+
+pub fn screen_capture_allowed() -> bool {
+    false
+}
+
+pub fn request_screen_capture() {}
+
+pub fn window_rects() -> Vec<(f64, f64, f64, f64)> {
+    Vec::new()
+}

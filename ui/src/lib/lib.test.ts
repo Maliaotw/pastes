@@ -96,6 +96,8 @@ describe("format", () => {
     expect(hotkeyLabel("Alt+Shift+KeyC")).toBe("⌥⇧C");
     expect(eventToHotkey({ key: "V", code: "KeyV", metaKey: true, shiftKey: true, altKey: false, ctrlKey: false })).toBe("Shift+CommandOrControl+V");
     expect(eventToHotkey({ key: "Shift", code: "ShiftLeft", metaKey: false, shiftKey: true, altKey: false, ctrlKey: false })).toBeNull();
+    expect(eventToHotkey({ key: "F3", code: "F3", metaKey: false, shiftKey: false, altKey: false, ctrlKey: false })).toBe("F3");
+    expect(eventToHotkey({ key: "a", code: "KeyA", metaKey: false, shiftKey: false, altKey: false, ctrlKey: false })).toBeNull();
     expect(eventToHotkey({ key: "v", code: "KeyV", metaKey: false, shiftKey: false, altKey: false, ctrlKey: false })).toBeNull();
   });
   it("其他", () => {

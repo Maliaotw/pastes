@@ -286,12 +286,14 @@ pub fn panel_state(win: &tauri::WebviewWindow) -> String {
     let ns: &NSWindow = unsafe { &*(ptr.cast::<NSWindow>()) };
     unsafe {
         format!(
-            "visible={} onActiveSpace={} key={} level={} behavior={:#x}",
+            "visible={} onActiveSpace={} key={} level={} behavior={:#x} alpha={:.2} ignoresMouse={}",
             ns.isVisible(),
             ns.isOnActiveSpace(),
             ns.isKeyWindow(),
             ns.level(),
-            ns.collectionBehavior().0
+            ns.collectionBehavior().0,
+            ns.alphaValue(),
+            ns.ignoresMouseEvents()
         )
     }
 }
@@ -459,6 +461,65 @@ pub fn float_over_fullscreen(ns_window: *mut c_void, level: isize) {
     win.setLevel(level);
     // 選單列 App 失去焦點時視窗預設不會收起，這裡明確設定，釘圖切到別的 App 時要留著
     win.setHidesOnDeactivate(false);
+}
+
+// ---------- 第三期：框選截圖 ----------
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+}
+
+/// 有沒有「螢幕與系統錄音」權限（不會跳出詢問）。
+pub fn screen_capture_allowed() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// 請系統詢問螢幕錄製權限（第一次會跳出對話框；之後要到系統設定打開）。
+pub fn request_screen_capture() {
+    unsafe {
+        CGRequestScreenCaptureAccess();
+    }
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        .spawn();
+}
+
+/// 螢幕上看得到的一般視窗（層級 0、不是 pastes 自己的），由前到後。座標是全域的邏輯像素（左上角原點）。
+/// 讀視窗位置不需要權限。
+pub fn window_rects() -> Vec<(f64, f64, f64, f64)> {
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+    const EXCLUDE_DESKTOP: u32 = 1 << 4;
+    let me = std::process::id() as i64;
+    let raw = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0) };
+    if raw.is_null() {
+        return Vec::new();
+    }
+    // CFArray 與 NSArray 可以互換（toll-free bridged）；Retained::from_raw 接手 Copy 回傳的所有權
+    let arr: Retained<NSArray<NSDictionary<NSString, objc2::runtime::AnyObject>>> =
+        unsafe { Retained::from_raw(raw as *mut _).expect("CGWindowList") };
+    let num = |d: &NSDictionary<NSString, objc2::runtime::AnyObject>, k: &str| -> Option<f64> {
+        let v = d.objectForKey(&NSString::from_str(k))?;
+        let n: &NSNumber = v.downcast_ref()?;
+        Some(n.as_f64())
+    };
+    let mut out = Vec::new();
+    for d in arr.iter() {
+        if num(&d, "kCGWindowLayer") != Some(0.0) || num(&d, "kCGWindowOwnerPID").map(|p| p as i64) == Some(me) {
+            continue;
+        }
+        let Some(b) = d.objectForKey(&NSString::from_str("kCGWindowBounds")) else { continue };
+        let Some(b) = b.downcast_ref::<NSDictionary>() else { continue };
+        let b: &NSDictionary<NSString, objc2::runtime::AnyObject> = unsafe { &*(b as *const NSDictionary as *const _) };
+        let (Some(x), Some(y), Some(w), Some(h)) = (num(b, "X"), num(b, "Y"), num(b, "Width"), num(b, "Height")) else { continue };
+        if w >= 40.0 && h >= 40.0 {
+            out.push((x, y, w, h));
+        }
+    }
+    out
 }
 
 /// 一般置頂（釘圖）與快速面板的視窗層級。

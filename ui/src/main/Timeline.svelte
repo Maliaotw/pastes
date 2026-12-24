@@ -204,7 +204,7 @@
             <span class="acts">
               <button type="button" class="btn sm" onclick={() => copy(e)} aria-label={`複製：${title(e)}`}>複製</button>
               <button type="button" class="btn sm" onclick={() => togglePin(e)} aria-label={`${e.clip.pinned ? "取消釘選" : "釘選"}：${title(e)}`}>{e.clip.pinned ? "取消釘選" : "釘選"}</button>
-              {#if e.clip.kind === "image"}<button type="button" class="btn sm" onclick={() => pinScreen(e)} aria-label={`釘到螢幕：${title(e)}`}>釘到螢幕</button>{/if}
+              <button type="button" class="btn sm" onclick={() => pinScreen(e)} aria-label={`釘到螢幕：${title(e)}`}>釘到螢幕</button>
             </span>
           </li>
         {:else}

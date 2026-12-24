@@ -107,7 +107,11 @@ vjs() {
 }
 
 # ---------- 開 App ----------
-mkdir -p "$HOME_DIR"
+mkdir -p "$HOME_DIR" "$OUT/save"
+# 框選截圖的假截圖：主螢幕大小的灰底，紅色方塊在邏輯座標 (200,150) 起 300×200，棋盤格在 (560,160) 起 120×120
+read -r _ _ SW SH SCALE <<<"$(WT screens | head -1)"; SC=${SCALE%.*}; [ -n "$SC" ] && [ "$SC" -ge 1 ] 2>/dev/null || SC=1
+CAPIMG=$OUT/work/capture.png
+WT testimage $((SW * SC)) $((SH * SC)) "$CAPIMG" $((200 * SC)) $((150 * SC)) $((300 * SC)) $((200 * SC)) $((560 * SC)) $((160 * SC)) $((120 * SC)) $((120 * SC))
 # 暫存鑰匙圈（App 用 PASTES_KEYCHAIN 存 API key，不碰登入鑰匙圈）與假的模型服務
 KC=$OUT/work/verify.keychain-db
 security create-keychain -p pastes-verify "$KC" 2>>"$LOG" && security unlock-keychain -p pastes-verify "$KC" 2>>"$LOG"
@@ -115,9 +119,13 @@ FAKELOG=$OUT/work/fake_llm.jsonl; : >"$FAKELOG"
 python3 "$HERE/fake_llm.py" "$FAKELOG" "$OUT/work/fake_llm.port" 2>>"$LOG" &
 FAKEPID=$!
 log "啟動 ${APP}（PASTES_HOME=${HOME_DIR}，剪貼簿 ${PB}）"
-PASTES_KEYCHAIN="$KC" PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_SCREENSHOT_BUNDLES="$SHOTID" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
-  "$APP/Contents/MacOS/pastes" >"$OUT/app.log" 2>"$ERR" &
-PID=$!
+launch() {
+  PASTES_KEYCHAIN="$KC" PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_SCREENSHOT_BUNDLES="$SHOTID" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
+    PASTES_CAPTURE_IMAGE="$CAPIMG" PASTES_CAPTURE_SAVE_DIR="$OUT/save" \
+    "$APP/Contents/MacOS/pastes" >>"$OUT/app.log" 2>"$ERR" &
+  PID=$!
+}
+launch
 cleanup() { kill "$PID" "$FAKEPID" 2>/dev/null; security delete-keychain "$KC" 2>/dev/null; pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; pkill -f "$SHOTAPP/Contents/MacOS/wintool" 2>/dev/null; }
 trap cleanup EXIT
 for _ in $(seq 1 50); do [ -f "$DB" ] && grep -q '面板模式' "$ERR" 2>/dev/null && break; sleep 0.2; done
@@ -352,10 +360,100 @@ r=$(vjs main "$W"' const inp=document.querySelector("#gname"); inp.value="驗證
 g=$(sql "select g.name from clips c join pin_groups g on g.id=c.pin_group where c.text='pin-drag 乙'")
 [ "$r" = true ] && [ "$g" = 驗證分組 ] && pass P2-pins "新增分組「驗證分組」，把釘選拖進去：畫面與資料庫都在新分組" || fail P2-pins "畫面 ${r}，資料庫分組 ${g:-沒有}"
 
+# ---------- 第三期 B：框選截圖、標註、釘圖（用 PASTES_CAPTURE_IMAGE 的假截圖，不需要螢幕錄製權限） ----------
+# 框選層的網頁操作：等截圖載入、用指標事件拖曳、按鍵
+# 螢幕鎖定（或顯示器關掉）時 macOS 把視窗當成看不見，網頁的計時器會被延後很久，所以這裡只用微任務等待：
+# 框選層的指標與按鍵處理是同步的，畫面更新在微任務裡就完成。按鍵排在回傳結果之後才送（框選層收起後網頁會暫停）
+CJ='const u=async(n=8)=>{for(let i=0;i<n;i++) await Promise.resolve();}; const w=async()=>u(); for(let i=0;i<200&&!(document.querySelector("canvas.bg")?.width>0);i++) await new Promise(r=>setTimeout(r,50)); const root=document.querySelector(".root"); const pe=(t,x,y)=>root.dispatchEvent(new PointerEvent(t,{clientX:x,clientY:y,button:0,buttons:t==="pointerup"?0:1,bubbles:true,pointerId:1})); const drag=async(a,b,c,d)=>{pe("pointerdown",a,b);await u();pe("pointermove",(a+c)/2,(b+d)/2);await u();pe("pointermove",c,d);await u();pe("pointerup",c,d);await u();}; const key=(k,o={})=>{let n=0; const go=()=>{ if(n++<40) queueMicrotask(go); else window.dispatchEvent(new KeyboardEvent("keydown",{key:k,bubbles:true,cancelable:true,...o})); }; go();}; const tb=l=>document.querySelector("[aria-label=\""+l+"\"]");'
+cap_hidden() { vcmd state >/dev/null; sleep 0.2; grep '^\[verify\] state cap-' "$ERR" | tail -1 | grep -q 'visible=false'; }
+maxid() { sql "select coalesce(max(id),0) from clips"; }
+nowms() { python3 -c 'import time;print(int(time.time()*1000))'; }
+# 這個時間之後記錄（或再次出現）的框選截圖；同樣內容的截圖會對到同一筆，所以看 last_seen 不看 id
+new_shot() { for _ in $(seq 1 40); do local id; id=$(sql "select id from clips where last_seen>=$1 and shot=1 and source_app='pastes 框選截圖' order by last_seen desc limit 1"); [ -n "$id" ] && { echo "$id"; return 0; }; sleep 0.1; done; return 1; }
+png_of() { sql "select path from blobs where clip_id=$1 and format='public.png'"; }
+EW=$((300 * SC)); EH=$((200 * SC))
+
+# P3-capture 框選 → Enter 複製：輸出就是框到的範圍（Retina 是兩倍像素），記成截圖，框選層收起
+n0=$(maxid); t0=$(nowms); vcmd 'menu capture' >/dev/null; sleep 1
+r=$(vjs cap-0 "$CJ"' await drag(200,150,500,350); const s=document.querySelector(".size")?.innerText; key("Enter"); return s')
+cid=$(new_shot "$t0"); st=$( [ -n "$cid" ] && WT pngstat "$(png_of "$cid")" )
+if [ "${st%% *}" = "$EW" ] && case "$st" in "$EW $EH 1.00 "*) true;; *) false;; esac && cap_hidden; then
+  pass P3-capture "選單列「框選截圖」，拖曳框住紅色方塊、按 Enter：畫面顯示「${r}」，剪貼簿紀錄是 ${EW}×${EH} 的全紅截圖（來源「pastes 框選截圖」），框選層收起"
+else fail P3-capture "畫面「${r}」，紀錄 ${cid:-沒有}，圖片 ${st:-沒有}"; fi
+
+# P3-annotate 標註：藍色矩形＋馬賽克蓋住棋盤格，輸出圖裡有藍色、棋盤格的黑白方格消失
+n0=$(maxid); t0=$(nowms); vcmd 'menu capture' >/dev/null; sleep 1
+r=$(vjs cap-0 "$CJ"' await drag(100,100,700,400); tb("矩形").click(); await w(50); tb("顏色 #3B82F6").click(); await w(50); await drag(130,120,190,180); tb("馬賽克").click(); await w(50); await drag(555,155,690,290); key("Enter"); return document.querySelector(".size")?.innerText')
+cid=$(new_shot "$t0"); f=$(png_of "$cid"); blue=$(WT pngcount "$f" '#3B82F6' 2>/dev/null); black=$(WT pngcount "$f" '#000000' 2>/dev/null)
+white=$(WT pngcount "$f" '#FFFFFF' 2>/dev/null); full=$(( 120 * SC * 120 * SC / 2 ))
+if [ -n "$cid" ] && [ "${blue:-0}" -gt 200 ] && [ "${black:-$full}" -lt $(( full / 20 )) ] && [ "${white:-$full}" -lt $(( full / 20 )) ]; then
+  pass P3-annotate "框好後畫藍色矩形、把棋盤格打上馬賽克：輸出圖有 ${blue} 個藍色像素，棋盤格的黑白像素剩 ${black}／${white}（原本各 ${full}）"
+else fail P3-annotate "畫面「${r}」，紀錄 ${cid:-沒有}，藍色 ${blue:-?}、黑白 ${black:-?}／${white:-?}（原本各 ${full}）"; fi
+
+# P3-color 游標移到紅色上按 C：複製色碼
+vcmd 'menu capture' >/dev/null; sleep 1
+vjs cap-0 "$CJ"' pe("pointermove",300,250); await u(); const c=document.querySelector(".loupe")?.innerText; key("c"); return c' >/dev/null
+cc=$(wait_clip '#FF0000') && kind=$(sql "select kind from clips where id=$cc")
+[ -n "$cc" ] && [ "$kind" = color ] && cap_hidden && pass P3-color "框選時游標移到紅色上按 C：複製「#FF0000」，記成顏色" || fail P3-color "紀錄 ${cc:-沒有}（${kind:-}）"
+
+# P3-save ⌘S 存成 PNG 到存檔資料夾
+vcmd 'menu capture' >/dev/null; sleep 1
+vjs cap-0 "$CJ"' await drag(200,150,500,350); key("s",{metaKey:true}); return 1' >/dev/null
+sf=""; for _ in $(seq 1 30); do sf=$(ls "$OUT/save/"*.png 2>/dev/null | head -1); [ -n "$sf" ] && break; sleep 0.1; done
+st=$( [ -n "$sf" ] && WT pngstat "$sf" )
+case "$st" in "$EW $EH 1.00 "*) pass P3-save "⌘S：存成「$(basename "$sf")」在設定的資料夾，${EW}×${EH} 全紅";; *) fail P3-save "存檔 ${sf:-沒有}，圖片 ${st:-}";; esac
+
+# P3-pin ⌘T 釘到螢幕：出現一張置頂的釘圖，顯示剛框的截圖
+n0=$(maxid); t0=$(nowms); vcmd 'menu capture' >/dev/null; sleep 1
+vjs cap-0 "$CJ"' await drag(200,150,500,350); key("t",{metaKey:true}); return 1' >/dev/null
+cid=$(new_shot "$t0"); sleep 0.8; pins=$(vcmd pins)
+case "$pins" in *"\"id\":${cid:-x},"*) pass P3-pin "⌘T：截圖釘到螢幕（$(echo "$pins" | grep -o "{\"id\":$cid,[^}]*}")）";; *) fail P3-pin "紀錄 ${cid:-沒有}，釘圖 ${pins}";; esac
+
+# P3-cancel Esc 取消：不記錄、框選層收起
+n0=$(maxid); t0=$(nowms); vcmd 'menu capture' >/dev/null; sleep 1
+vjs cap-0 "$CJ"' await drag(200,150,500,350); key("Escape"); return 1' >/dev/null
+sleep 1; [ "$(maxid)" = "$n0" ] && cap_hidden && pass P3-cancel "框好後按 Esc：沒有記錄，框選層收起" || fail P3-cancel "多了 $(( $(maxid) - n0 )) 筆，或框選層沒收起"
+
+# P3-capture-window 不拖曳、點一下：框住游標下的視窗（系統回報的視窗範圍）
+vcmd 'menu capture' >/dev/null; sleep 1
+r=$(vjs cap-0 "$CJ"' const info=await window.__TAURI_INTERNALS__.invoke("capture_info"); const W=innerWidth,H=innerHeight; const win=info.windows.find(([x,y,ww,hh])=>ww>120&&hh>120&&x>=0&&y>=0&&x+ww<=W&&y+hh<=H); if(!win) { key("Escape"); return "none"; } const cx=win[0]+win[2]/2, cy=win[1]+win[3]/2; pe("pointermove",cx,cy); await u(); pe("pointerdown",cx,cy); await u(); pe("pointerup",cx,cy); await u(); const first=info.windows.find(([x,y,ww,hh])=>cx>=x&&cx<x+ww&&cy>=y&&cy<y+hh); const s=document.querySelector(".size")?.innerText; key("Escape"); return s+" | "+Math.round(first[2]*info.scale)+" × "+Math.round(first[3]*info.scale)')
+case "$r" in none) skip P3-capture-window "畫面上沒有完整的一般視窗可以點";;
+  *) a=${r%% | *}; b=${r##* | }; [ -n "$a" ] && [ "$a" = "$b" ] && pass P3-capture-window "點一下視窗：自動框住那個視窗（${a}）" || fail P3-capture-window "畫面「${a}」，預期「${b}」";; esac
+sleep 0.5
+
+# P3-pin-clipboard 把剪貼簿的文字釘到螢幕（選單列，等同 F3）：文字卡片
+P text "釘剪貼簿驗證 第一行"; wait_clip "釘剪貼簿驗證 第一行" >/dev/null
+vcmd 'menu pin_clipboard' >/dev/null; sleep 1; vcmd state >/dev/null; sleep 0.2
+PL=$(grep -o '^\[verify\] state pin-[0-9]*' "$ERR" | awk '{print $3}' | sort -t- -k2 -n | tail -1)
+r=$(vjs "$PL" 'return document.querySelector(".card")?.textContent')
+[ "$r" = "釘剪貼簿驗證 第一行" ] && pass P3-pin-clipboard "選單列「把剪貼簿釘到螢幕」：出現文字卡片「${r}」" || fail P3-pin-clipboard "釘圖 ${PL:-沒有}，內容「${r}」"
+
+# P3-pin-alpha ⌥＋滾輪調透明度（往下兩格 → 90%）
+r=$(vjs "$PL" 'const w=ms=>new Promise(r=>setTimeout(r,ms)); const el=document.querySelector(".pin"); for(let i=0;i<2;i++){ el.dispatchEvent(new WheelEvent("wheel",{deltaY:100,altKey:true,bubbles:true,cancelable:true})); await w(250);} return document.querySelector(".zoom")?.innerText')
+sleep 0.3; vcmd state >/dev/null; sleep 0.2; al=$(grep "^\[verify\] state $PL " "$ERR" | tail -1 | grep -o 'alpha=[0-9.]*')
+[ "$al" = alpha=0.90 ] && pass P3-pin-alpha "釘圖上 ⌥＋滾輪：畫面顯示「${r}」，視窗透明度 0.90" || fail P3-pin-alpha "畫面「${r}」，視窗 ${al:-?}"
+
+# P3-click-through 選單列切換「釘圖讓滑鼠穿透」：所有釘圖不接滑鼠，再切一次恢復
+st_pins() { local n; n=$(wc -l <"$ERR"); vcmd state >/dev/null; sleep 0.3; tail -n +$((n + 1)) "$ERR" | grep '^\[verify\] state pin-' | grep -o 'ignoresMouse=[a-z]*' | sort | uniq -c | tr -s ' ' | tr '\n' ' '; }
+vcmd 'menu click_through' >/dev/null; sleep 0.5; on=$(st_pins)
+vcmd 'menu click_through' >/dev/null; sleep 0.5; off=$(st_pins)
+if echo "$on" | grep -q true && ! echo "$on" | grep -q false && echo "$off" | grep -q false && ! echo "$off" | grep -q true; then
+  pass P3-click-through "選單列「釘圖讓滑鼠穿透」：打開時所有釘圖不接滑鼠（${on}），再按一次恢復（${off}）"
+else fail P3-click-through "打開：${on}；關掉：${off}"; fi
+
 BH=$OUT/work/bench; mkdir -p "$BH"
 "$CLI" --home "$BH" bench 100000 >"$OUT/bench.txt" 2>&1
 worst=$(grep '^搜尋' "$OUT/bench.txt" | awk '{print $(NF-1)}' | sort -n | tail -1)
 if [ -n "$worst" ] && awk -v w="$worst" 'BEGIN{exit !(w < 100)}'; then pass P1-27 "10 萬筆搜尋最慢 ${worst} ms（目標 100 ms 以內）"; else fail P1-27 "最慢 ${worst:-?} ms：$(tr '\n' ' ' <"$OUT/bench.txt")"; fi
+
+# P3-pin-restore 結束再打開：開著的釘圖放回原位，透明度也一樣
+saved=$(vcmd pins); saved=${saved#*saved=}; k=$(echo "$saved" | grep -o '"id"' | wc -l | tr -d ' ')
+vcmd quit >/dev/null; for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+: >"$CMDS"; mv "$ERR" "$OUT/app.err.1"; launch
+for _ in $(seq 1 50); do grep -q '面板模式' "$ERR" 2>/dev/null && break; sleep 0.2; done; sleep 1.5
+now=$(vcmd pins); now=${now#now=}; now=${now%% saved=*}
+if [ "$k" -gt 0 ] && [ "$now" = "$saved" ] && grep -q "還原 $k 張釘圖" "$ERR"; then pass P3-pin-restore "結束 App 再打開：${k} 張釘圖放回原位、大小與透明度一樣"
+else fail P3-pin-restore "結束前 ${saved}；重開後 ${now}"; fi
 
 vcmd quit >/dev/null; sleep 1
 np=$(awk -F'\t' '$2=="pass"' "$RES" | wc -l | tr -d ' '); nf=$(awk -F'\t' '$2=="fail"' "$RES" | wc -l | tr -d ' '); ns=$(awk -F'\t' '$2=="skip"' "$RES" | wc -l | tr -d ' ')

@@ -57,6 +57,8 @@ export const api = {
   pinImage: (id: number) => call<string>("pin_image", { id }),
   pinClip: () => call<Clip | null>("pin_clip"),
   pinClose: () => call<void>("pin_close"),
+  requestScreenCapture: () => call<boolean>("request_screen_capture"),
+  pinAlpha: (delta: number) => call<number>("pin_alpha", { delta }),
   pinCloseAll: () => call<void>("pin_close_all"),
   finishOnboarding: () => call<Settings>("finish_onboarding"),
 };

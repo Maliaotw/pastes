@@ -119,6 +119,19 @@ fn run(app: &AppHandle, cmd: &str) -> String {
                 Err(e) => format!("失敗：{e}"),
             }
         }
+        // 開著的釘圖（位置、大小、透明度）與資料庫裡存的那份
+        "pins" => {
+            let now = serde_json::to_string(&crate::pin::snapshot(app)).unwrap_or_default();
+            let saved = app.state::<crate::state::AppState>().store().value("open_pins").ok().flatten().unwrap_or_default();
+            format!("now={now} saved={saved}")
+        }
+        "alpha" => {
+            let Some((label, d)) = arg.split_once(' ') else { return "alpha 要給視窗與變化量".into() };
+            match crate::pin::change_alpha(app, label, d.parse().unwrap_or(0.0)) {
+                Ok(a) => format!("ok {a}"),
+                Err(e) => format!("失敗：{e}"),
+            }
+        }
         "quit" => {
             app.exit(0);
             "ok".into()

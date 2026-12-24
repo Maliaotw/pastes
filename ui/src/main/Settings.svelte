@@ -13,7 +13,9 @@
   let saved = $state<Settings | null>(null);
   let msg = $state("");
   let err = $state("");
-  let recording = $state(false);
+  // 正在錄哪一組快捷鍵
+  type HotkeyField = "hotkey" | "capture_hotkey" | "pin_clipboard_hotkey";
+  let recording = $state<HotkeyField | null>(null);
   let newApp = $state("");
   let importPath = $state("~/.pastes");
   let importing = $state(false);
@@ -105,13 +107,19 @@
     if (!recording || !s) return;
     e.preventDefault();
     if (e.key === "Escape") {
-      recording = false;
+      recording = null;
+      return;
+    }
+    // 截圖與釘剪貼簿可以用 Delete 清掉（不用這個快捷鍵）；快速面板一定要有
+    if ((e.key === "Backspace" || e.key === "Delete") && recording !== "hotkey") {
+      s[recording] = "";
+      recording = null;
       return;
     }
     const hk = eventToHotkey(e);
     if (hk) {
-      s.hotkey = hk;
-      recording = false;
+      s[recording] = hk;
+      recording = null;
     }
   }
 
@@ -176,14 +184,41 @@
 {#if status?.last_note}<div class="note">{status.last_note}</div>{/if}
 
 {#if s}
+{#snippet keycap(field: HotkeyField, what: string)}
+  <button type="button" class={["btn keycap", { "rec": recording === field }]} onclick={() => (recording = recording === field ? null : field)} onkeydown={recordKey} onblur={() => { if (recording === field) recording = null; }} aria-label={recording === field ? `請按下${what}的新快捷鍵，Esc 取消` : `${what}目前是 ${s?.[field] ? hotkeyLabel(s[field]) : "沒有設定"}，按這裡重新設定`}>
+    {recording === field ? "請按下新的快捷鍵…" : s?.[field] ? hotkeyLabel(s[field]) : "未設定"}
+  </button>
+{/snippet}
   <section>
-    <h2>叫出快速面板</h2>
+    <h2>快捷鍵</h2>
     <div class="row">
-      <button type="button" class={["btn keycap", { "rec": recording }]} onclick={() => (recording = !recording)} onkeydown={recordKey} aria-label={recording ? "請按下新的快捷鍵，Esc 取消" : `目前是 ${hotkeyLabel(s.hotkey)}，按這裡重新設定`}>
-        {recording ? "請按下新的快捷鍵…" : hotkeyLabel(s.hotkey)}
-      </button>
+      <span class="lbl">快速面板</span>
+      {@render keycap("hotkey", "快速面板")}
       <span class="hint">需要至少一個 ⌘、⌥ 或 ⌃。⌥⇧⌘V 是系統的「貼上並符合樣式」，不建議用。</span>
     </div>
+    <div class="row">
+      <span class="lbl">框選截圖</span>
+      {@render keycap("capture_hotkey", "框選截圖")}
+      <span class="hint">錄的時候按 Delete 可以不用這組快捷鍵（選單列還是可以叫）。</span>
+    </div>
+    <div class="row">
+      <span class="lbl">把剪貼簿釘到螢幕</span>
+      {@render keycap("pin_clipboard_hotkey", "把剪貼簿釘到螢幕")}
+      <span class="hint">F 鍵可以單按。MacBook 要按 fn＋F3，或在系統設定把 F 鍵設成標準功能鍵。</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>框選截圖</h2>
+    <label>存檔資料夾 <input placeholder="空白：桌面" bind:value={s.capture_save_dir} spellcheck="false" /></label>
+    <p class="hint">框好後：Enter 或 ⌘C 複製、⌘T 釘到螢幕、⌘S 存成 PNG、Esc 取消。工具列有矩形、箭頭、文字、馬賽克；C 複製游標下的顏色。</p>
+    {#if status?.platform === "macos"}
+      <div class="row">
+        <span class={{ "ok": status.screen_capture, "bad": !status.screen_capture }}>{status.screen_capture ? "已有螢幕錄製權限" : "沒有螢幕錄製權限：框選截圖拍不到其他 App 的畫面"}</span>
+        {#if !status.screen_capture}<button type="button" class="btn" onclick={async () => { await api.requestScreenCapture(); onchange(); }}>打開系統設定</button>{/if}
+      </div>
+      <p class="hint">在系統設定的「隱私權與安全性 → 螢幕與系統錄音」打開 pastes，打開後要重新啟動 pastes 才會生效。</p>
+    {/if}
   </section>
 
   <section>
@@ -374,6 +409,7 @@
   .row input { flex: 1; max-width: 420px; }
   .hint { margin: 0; font-size: 12px; color: var(--fg-3); line-height: 1.5; }
   .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .lbl { min-width: 9em; font-size: 13px; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--fg-2); }
   label.check { flex-direction: row; align-items: center; }
   input, select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg); min-height: 32px; }

@@ -27,6 +27,16 @@ pub struct Runtime {
     /// 開著的釘圖視窗：視窗 label → 紀錄 id。
     pub pins: HashMap<String, i64>,
     pub pin_seq: u64,
+    /// 每張釘圖的透明度（視窗 label → 0.2～1）。
+    pub pin_alpha: HashMap<String, f64>,
+    /// 滑鼠穿透：所有釘圖都不接滑鼠。
+    pub pins_click_through: bool,
+    /// 釘圖位置延遲存檔的序號，最後一次變動才存。
+    pub pin_save_gen: u64,
+    /// 正在結束 App：釘圖視窗會一張張關掉，這時不能把「沒有釘圖」存進資料庫。
+    pub quitting: bool,
+    /// 框選截圖中：每個螢幕的框選層（視窗標籤 → 螢幕）
+    pub capture: HashMap<String, crate::capture::Screen>,
     /// 文字辨識背景工作要立刻再看一次待辦（新圖片進來時設）。
     pub ocr_wake: bool,
 }
@@ -65,6 +75,8 @@ pub struct Status {
     pub paused_forever: bool,
     pub ignore_next: bool,
     pub accessibility: bool,
+    /// 有沒有「螢幕與系統錄音」權限（框選截圖要用）。
+    pub screen_capture: bool,
     pub hotkey: String,
     pub today: i64,
     pub total: i64,

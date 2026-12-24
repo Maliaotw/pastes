@@ -1,6 +1,10 @@
 # 第三期規格
 
-> 12-24：你不在電腦前，照下面「要你決定的」建議值先做。A 已完成（`P3-llm`、`P3-llm-summary`、`P3-llm-cloud` 本機驗收通過）。
+> 12-24：你不在電腦前，照下面「要你決定的」建議值先做。
+> - **A 完成**：`P3-llm`、`P3-llm-summary`、`P3-llm-cloud` 本機驗收通過。
+> - **B1、B2、B3 第一批完成**：`P3-capture`、`P3-capture-window`、`P3-annotate`、`P3-color`、`P3-save`、`P3-pin`、`P3-cancel`、`P3-pin-clipboard`、`P3-pin-alpha`、`P3-click-through`、`P3-pin-restore` 本機驗收通過（框選用假的截圖，沒有螢幕錄製權限也能驗）。真的截圖、真的拖曳、全螢幕上的框選層在手動清單第 6、7 步。
+> - 跟原本規格不同的地方：截圖用系統的 `screencapture` 指令，不是 ScreenCaptureKit（不用另外接 Swift 框架，速度也夠：一個 Retina 螢幕約 0.3 秒）；馬賽克取整格的平均色。
+> - 還沒做：B2 第二批（橢圓、畫筆、螢光筆、模糊、編號）、釘圖上開標註。
 
 日期：2026-12-23。兩件事：**A. 日報可以接其他模型服務**、**B. Snipaste 那一套：框選截圖、標註、釘圖**。
 做的順序：A → B1 → B2 → B3。每一批做完都在這台 Mac 跑 `verify-local.sh` 與單元測試，在本地 commit，推之前先問你。

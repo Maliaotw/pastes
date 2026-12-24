@@ -1,5 +1,6 @@
 <script lang="ts">
-  // 釘到螢幕的一張圖：拖曳移動、滾輪縮放（以滑鼠位置為中心）、Esc 或雙擊關閉、⌘C 複製、⌘0 回到原本大小。
+  // 釘到螢幕的一張圖或卡片：拖曳移動、滾輪縮放（圖片，以滑鼠位置為中心；文字卡片的滾輪是捲動）、
+  // ⌥＋滾輪調透明度、Esc 或雙擊關閉、⌘C 複製、⌘0 回到原本大小。
   import { onMount } from "svelte";
   import { api, fileSrc, inTauri } from "../lib/api";
   import type { Clip } from "../lib/types";
@@ -16,8 +17,8 @@
     return { w: m.getCurrentWindow(), LogicalSize: (await import("@tauri-apps/api/dpi")).LogicalSize, LogicalPosition: (await import("@tauri-apps/api/dpi")).LogicalPosition };
   }
 
-  function showZoom(pct: number) {
-    zoomText = `${Math.round(pct)}%`;
+  function showZoom(pct: number, prefix = "") {
+    zoomText = `${prefix}${Math.round(pct)}%`;
     clearTimeout(zoomTimer);
     zoomTimer = setTimeout(() => (zoomText = ""), 900);
   }
@@ -29,6 +30,22 @@
 
   let busy = false;
   async function onWheel(e: WheelEvent) {
+    if (e.altKey) {
+      e.preventDefault();
+      if (busy || !clip) return;
+      busy = true;
+      try {
+        const a = await api.pinAlpha(e.deltaY < 0 ? 0.05 : -0.05);
+        showZoom(a * 100, "透明度 ");
+      } catch {
+        // 視窗剛好關掉
+      } finally {
+        busy = false;
+      }
+      return;
+    }
+    // 文字卡片：滾輪照常捲動內容
+    if (clip && clip.kind !== "image") return;
     e.preventDefault();
     if (!inTauri || busy || !clip?.image) return;
     busy = true;
@@ -82,6 +99,8 @@
   let press: { x: number; y: number } | null = null;
   function onDown(e: MouseEvent) {
     if (e.button !== 0 || e.detail > 1) return;
+    // 文字卡片的捲軸要能拖
+    if (e.target instanceof HTMLElement && e.target.closest(".scroll") && e.offsetX > (e.target as HTMLElement).clientWidth) return;
     press = { x: e.screenX, y: e.screenY };
   }
   async function onMove(e: MouseEvent) {
@@ -92,11 +111,19 @@
     await w.startDragging();
   }
 
+  function label(c: Clip | null): string {
+    const tail = "。拖曳移動，⌥＋滾輪調透明度，Esc 或雙擊關閉";
+    if (!c) return "釘圖";
+    if (c.image) return `釘在螢幕上的${c.shot ? "截圖" : "圖片"}，${c.image.width} × ${c.image.height}${tail}`;
+    if (c.kind === "color") return `釘在螢幕上的顏色 ${c.body}${tail}`;
+    return `釘在螢幕上的文字：${c.title}${tail}`;
+  }
+
   onMount(() => {
     api.pinClip().then(
       async (c) => {
         clip = c;
-        if (!c) err = "這張圖已經不在紀錄裡";
+        if (!c) err = "這筆紀錄已經不在了";
         if (inTauri) {
           const { w } = await win();
           const s = (await w.innerSize()).toLogical(await w.scaleFactor());
@@ -115,7 +142,7 @@
 <div
   class="pin"
   role="img"
-  aria-label={clip?.image ? `釘在螢幕上的${clip.shot ? "截圖" : "圖片"}，${clip.image.width} × ${clip.image.height}。拖曳移動，滾輪縮放，Esc 或雙擊關閉` : "釘圖"}
+  aria-label={label(clip)}
   onwheel={onWheel}
   onmousedown={onDown}
   onmousemove={onMove}
@@ -124,6 +151,13 @@
 >
   {#if clip?.image}
     <img src={fileSrc(clip.image.path ?? clip.image.thumb)} alt="" draggable="false" />
+  {:else if clip?.kind === "color"}
+    <div class="color">
+      <span class="swatch" style={`background:${clip.body}`}></span>
+      <span class="mono">{clip.body}</span>
+    </div>
+  {:else if clip}
+    <div class="scroll"><pre class={{ card: true, mono: clip.kind === "code" }}>{clip.kind === "file" ? clip.files.join("\n") : clip.body}</pre></div>
   {:else if err}
     <p class="err">{err}</p>
   {/if}
@@ -136,6 +170,12 @@
   .pin { position: fixed; inset: 0; cursor: grab; user-select: none; -webkit-user-select: none; background: var(--bg-muted); }
   .pin:active { cursor: grabbing; }
   img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+  .scroll { position: absolute; inset: 0; overflow: auto; background: var(--bg); }
+  .card { margin: 0; padding: 12px 14px; font: 13px/20px -apple-system, "PingFang TC", sans-serif; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+  .card.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  .color { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .swatch { flex: 1; }
+  .color .mono { font: 12px/24px ui-monospace, Menlo, monospace; text-align: center; color: var(--fg); }
   .err { margin: 0; padding: 10px; font-size: 12px; color: var(--fg-2); }
   .zoom { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(17, 24, 39, 0.82); color: #fff; padding: 4px 10px; border-radius: 8px; font-size: 13px; }
   .x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 11px; border: 0; background: rgba(17, 24, 39, 0.7); color: #fff; font-size: 14px; line-height: 22px; padding: 0; opacity: 0; transition: opacity 0.12s; }

@@ -1,5 +1,6 @@
 //! pastes App：選單列常駐、⇧⌘V 快速面板、主視窗（日報、時間軸、釘選、設定）、釘到螢幕的圖片。
 
+mod capture;
 mod commands;
 mod keychain;
 mod pin;
@@ -41,9 +42,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_panel(app);
+                        on_hotkey(app, shortcut);
                     }
                 })
                 .build(),
@@ -65,6 +66,7 @@ pub fn run() {
             commands::open_main,
             commands::take_page,
             commands::request_accessibility,
+            commands::request_screen_capture,
             commands::get_settings,
             commands::save_settings,
             commands::import_legacy,
@@ -93,7 +95,15 @@ pub fn run() {
             commands::pin_clip,
             commands::pin_close,
             commands::pin_close_all,
+            commands::pin_alpha,
             commands::finish_onboarding,
+            commands::capture_start,
+            commands::capture_info,
+            commands::capture_image,
+            commands::capture_show,
+            commands::capture_finish,
+            commands::capture_cancel,
+            commands::capture_copy_text,
             verify::verify_report,
         ])
         .setup(|app| {
@@ -112,11 +122,14 @@ pub fn run() {
             // 讓網頁可以用 asset:// 讀縮圖與原圖，只開放 blobs 資料夾
             let _ = app.asset_protocol_scope().allow_directory(&blob_dir, true);
 
-            if let Err(e) = app.global_shortcut().register(settings.hotkey.as_str()) {
-                eprintln!("[pastes] 快捷鍵 {} 註冊失敗：{e}", settings.hotkey);
-                state.rt().last_note = Some(format!("快捷鍵 {} 註冊失敗：{e}。請到設定換一組。", settings.hotkey));
+            for (what, hk) in hotkeys(&settings) {
+                if let Err(e) = app.global_shortcut().register(hk.as_str()) {
+                    eprintln!("[pastes] {what}快捷鍵 {hk} 註冊失敗：{e}");
+                    state.rt().last_note = Some(format!("{what}快捷鍵 {hk} 註冊失敗：{e}。請到設定換一組。"));
+                }
             }
             tray::create(&handle)?;
+            pin::restore(&handle);
             // 快速面板蓋在全螢幕 App 上的設定在上面的 prepare_panel（NSPanel + MoveToActiveSpace，已在 Mac CI 驗過）。
             // 不能再呼叫 float_window：它會加回 CanJoinAllSpaces，和 MoveToActiveSpace 互斥，CI 比較過這個組合叫不出面板。
             start_watcher(handle.clone());
@@ -154,8 +167,21 @@ pub fn run() {
             }
             WindowEvent::Destroyed if window.label().starts_with("pin-") => {
                 let app = window.app_handle();
-                app.state::<AppState>().rt().pins.remove(window.label());
+                {
+                    let state = app.state::<AppState>();
+                    let mut rt = state.rt();
+                    rt.pins.remove(window.label());
+                    rt.pin_alpha.remove(window.label());
+                }
                 tray::refresh(app);
+                pin::save_soon(app);
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label().starts_with("pin-") => {
+                pin::save_soon(window.app_handle());
+            }
+            WindowEvent::CloseRequested { api, .. } if capture::is_capture_window(window.label()) => {
+                api.prevent_close();
+                capture::close(window.app_handle(), true);
             }
             WindowEvent::CloseRequested { api, .. } => {
                 // 關視窗只是收起來，App 留在選單列
@@ -166,14 +192,52 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("pastes 無法啟動")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 // 沒有視窗開著時不要結束；只有選單的「結束」（帶 exit code）才真的結束
                 if code.is_none() {
                     api.prevent_exit();
+                } else {
+                    // 真的要結束：先存開著的釘圖，之後視窗關掉的事件不再覆寫
+                    let state = app.state::<AppState>();
+                    if !state.rt().quitting {
+                        pin::save(app);
+                        state.rt().quitting = true;
+                    }
                 }
             }
         });
+}
+
+/// 設定裡的快捷鍵：（用途, 快捷鍵），空的不算。
+pub fn hotkeys(s: &pastes_core::Settings) -> Vec<(&'static str, String)> {
+    [("快速面板", &s.hotkey), ("框選截圖", &s.capture_hotkey), ("釘剪貼簿", &s.pin_clipboard_hotkey)]
+        .into_iter()
+        .filter(|(_, h)| !h.trim().is_empty())
+        .map(|(w, h)| (w, h.trim().to_string()))
+        .collect()
+}
+
+fn same_hotkey(a: &tauri_plugin_global_shortcut::Shortcut, b: &str) -> bool {
+    b.parse::<tauri_plugin_global_shortcut::Shortcut>().is_ok_and(|b| a.id() == b.id())
+}
+
+/// 按下某組快捷鍵：看是設定裡的哪一組。
+fn on_hotkey(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Shortcut) {
+    let s = app.state::<AppState>().store().settings().unwrap_or_default();
+    if same_hotkey(shortcut, &s.capture_hotkey) {
+        if let Err(e) = capture::start(app) {
+            eprintln!("[pastes] 框選截圖：{e}");
+        }
+    } else if same_hotkey(shortcut, &s.pin_clipboard_hotkey) {
+        if let Err(e) = pin::pin_clipboard(app) {
+            eprintln!("[pastes] 釘剪貼簿：{e}");
+            app.state::<AppState>().rt().last_note = Some(e);
+            tray::refresh(app);
+        }
+    } else {
+        toggle_panel(app);
+    }
 }
 
 /// 叫出或收起快速面板。

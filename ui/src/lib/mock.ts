@@ -82,6 +82,7 @@ let status: Status = {
   ocr_backlog: 0,
   pins_open: 0,
   onboarded: true,
+  screen_capture: true,
 };
 
 let groups: PinGroup[] = [
@@ -118,6 +119,9 @@ let settings: Settings = {
   llm_base_url: "",
   llm_allow_cloud: false,
   vision_model: "",
+  capture_hotkey: "Control+Shift+CommandOrControl+A",
+  pin_clipboard_hotkey: "F3",
+  capture_save_dir: "",
   summary_out_dir: "",
   python_path: "",
   panel_limit: 200,
@@ -272,8 +276,13 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
       return 0;
     case "pin_image":
       return "pin-1";
-    case "pin_clip":
-      return clips.find((x) => x.id === 3) ?? null;
+    case "pin_clip": {
+      // 示範頁可以用 ?id= 換成別種紀錄（文字、顏色卡片）
+      const want = Number(new URLSearchParams(location.search).get("id") ?? 3);
+      return clips.find((x) => x.id === want) ?? null;
+    }
+    case "pin_alpha":
+      return 0.9;
     case "pin_close":
     case "pin_close_all":
       return null;

@@ -91,6 +91,8 @@ export interface Status {
   ocr_backlog: number;
   pins_open: number;
   onboarded: boolean;
+  /** 有沒有螢幕錄製權限（框選截圖） */
+  screen_capture: boolean;
 }
 
 export interface Settings {
@@ -109,6 +111,12 @@ export interface Settings {
   llm_allow_cloud: boolean;
   /** 看圖模型；空字串不描述圖片 */
   vision_model: string;
+  /** 框選截圖快捷鍵；空字串不用 */
+  capture_hotkey: string;
+  /** 把剪貼簿釘到螢幕的快捷鍵；空字串不用 */
+  pin_clipboard_hotkey: string;
+  /** 截圖存檔資料夾；空字串是桌面 */
+  capture_save_dir: string;
   summary_out_dir: string;
   python_path: string;
   panel_limit: number;

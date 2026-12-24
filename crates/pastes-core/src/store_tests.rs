@@ -506,3 +506,16 @@ fn orphan_rows_are_cleaned_instead_of_blocking_open() {
     let events: i64 = s.conn().query_row("SELECT COUNT(*) FROM copy_events WHERE clip_id = ?1", [keep_id], |r| r.get(0)).unwrap();
     assert_eq!(events, 1, "真的紀錄的複製事件還在");
 }
+
+#[test]
+fn key_values_do_not_touch_user_settings() {
+    let (d, s) = store();
+    assert_eq!(s.value("open_pins").unwrap(), None);
+    s.set_value("open_pins", "[1]").unwrap();
+    s.set_value("open_pins", "[2]").unwrap();
+    assert!(s.set_value("app", "{}").is_err(), "使用者設定只能經過 save_settings");
+    drop(s);
+    let s = Store::open(d.path()).unwrap();
+    assert_eq!(s.value("open_pins").unwrap().as_deref(), Some("[2]"));
+    assert_eq!(s.settings().unwrap(), Settings::default());
+}

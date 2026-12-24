@@ -186,10 +186,6 @@
   async function pinScreen() {
     const c = current;
     if (!c) return;
-    if (c.kind !== "image") {
-      say("第二期只能把圖片釘到螢幕，文字和顏色在第三期加入");
-      return;
-    }
     try {
       await api.pinImage(c.id);
     } catch (e) {
@@ -503,7 +499,7 @@
           <button type="button" class="btn primary" onclick={() => doPaste("paste")}>貼上 ↵</button>
           <button type="button" class="btn" onclick={() => doPaste("plain")}>純文字 ⇧↵</button>
           <button type="button" class="btn" onclick={() => run({ type: "pin" })}>{current.pinned ? "取消釘選" : "釘選"} ⌘P</button>
-          {#if current.kind === "image"}<button type="button" class="btn" onclick={pinScreen}>釘到螢幕 ⌘T</button>{/if}
+          <button type="button" class="btn" onclick={pinScreen}>釘到螢幕 ⌘T</button>
           <button type="button" class="btn" onclick={() => run({ type: "menu" })}>更多 ⌘K</button>
           <button type="button" class="btn danger" onclick={() => run({ type: "delete" })} aria-label="刪除這一筆（⌘⌫）">刪除</button>
         </div>
@@ -514,7 +510,7 @@
   </div>
 
   <div class="foot" aria-hidden="true">
-    <span>↵ 貼上</span><span>⇧↵ 純文字</span><span>⌘K 動作</span><span>{query ? "⌘Y" : "Space"} 大預覽</span>{#if current?.kind === "image"}<span>⌘T 釘到螢幕</span>{/if}<span>⌘P 釘選</span><span>Esc 收起</span>
+    <span>↵ 貼上</span><span>⇧↵ 純文字</span><span>⌘K 動作</span><span>{query ? "⌘Y" : "Space"} 大預覽</span>{#if current}<span>⌘T 釘到螢幕</span>{/if}<span>⌘P 釘選</span><span>Esc 收起</span>
   </div>
 
   {#if previewOpen && current}

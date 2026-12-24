@@ -140,7 +140,15 @@ pub fn set_pinned(app: AppHandle, state: State<AppState>, id: i64, pinned: bool)
 
 #[tauri::command]
 pub fn delete_clip(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
-    state.store().delete(id).map_err(err)?;
+    let mut store = state.store();
+    // 有備註的紀錄刪掉時，那天日報的重點片段也拿掉它
+    let noted = store.note_at(id).map_err(err)?;
+    store.delete(id).map_err(err)?;
+    if let Some(day) = noted.and_then(local_day) {
+        refresh_days(&store, [day]);
+        let _ = app.emit("daynote-changed", ());
+    }
+    drop(store);
     let _ = app.emit("clips-changed", id);
     tray::refresh(&app);
     Ok(())
@@ -148,7 +156,13 @@ pub fn delete_clip(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
 
 #[tauri::command]
 pub fn delete_recent(app: AppHandle, state: State<AppState>, minutes: i64) -> Res<usize> {
-    let n = state.store().delete_recent(minutes).map_err(err)?;
+    let store = state.store();
+    drop(store);
+    let mut store = state.store();
+    let n = store.delete_recent(minutes).map_err(err)?;
+    // 刪掉的可能有今天寫了備註的
+    refresh_days(&store, [chrono::Local::now().date_naive()]);
+    drop(store);
     let _ = app.emit("clips-changed", 0);
     tray::refresh(&app);
     Ok(n)
@@ -349,40 +363,34 @@ fn parse_day(date: &str) -> Res<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{date}"))
 }
 
-/// 依這天有備註的紀錄重列日報的「重點片段」。沒有日報檔、也沒有重點片段時不建立檔案。
-fn refresh_marked(store: &pastes_core::Store, settings: &Settings, day: chrono::NaiveDate) -> Res<()> {
-    let date = day.format("%Y-%m-%d").to_string();
-    let lines: Vec<String> = store
-        .noted_on(day)
-        .map_err(err)?
-        .iter()
-        .map(|c| daynote::marked_line(c.id, c.kind.as_str(), &c.title, c.shot, c.note.as_deref().unwrap_or("")))
-        .collect();
-    let path = day_path(store, settings, &date)?;
-    if lines.is_empty() && !path.exists() {
-        return Ok(());
-    }
-    daynote::update_file(&path, &date, |d| d.marked = lines.join("\n")).map_err(err)?;
-    Ok(())
+fn local_day(ms: i64) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&chrono::Local).date_naive())
 }
 
-/// 寫或改一筆的備註（空白＝刪掉），並更新相關日子日報裡的「重點片段」。
-#[tauri::command]
-pub fn clip_set_note(app: AppHandle, state: State<AppState>, id: i64, note: String) -> Res<()> {
-    let store = state.store();
-    if !store.set_note(id, &note, pastes_core::store::now_ms()).map_err(err)? {
-        return Err("這筆紀錄已經不在了".into());
-    }
-    let settings = store.settings().map_err(err)?;
-    let mut days = store.clip_days(id).map_err(err)?;
-    days.push(chrono::Local::now().date_naive());
+/// 重列這些日子日報的「重點片段」（失敗只記 log，不擋住使用者的動作）。
+fn refresh_days(store: &pastes_core::Store, days: impl IntoIterator<Item = chrono::NaiveDate>) {
+    let Ok(settings) = store.settings() else { return };
+    let mut days: Vec<_> = days.into_iter().collect();
     days.sort();
     days.dedup();
     for d in days {
-        if let Err(e) = refresh_marked(&store, &settings, d) {
-            eprintln!("[pastes] 更新 {d} 的重點片段失敗：{e}");
+        let date = d.format("%Y-%m-%d").to_string();
+        let r = day_path(store, &settings, &date).and_then(|p| daynote::refresh_marked(store, &p, d).map_err(err));
+        if let Err(e) = r {
+            eprintln!("[pastes] 更新 {date} 的重點片段失敗：{e}");
         }
     }
+}
+
+/// 寫或改一筆的備註（空白＝刪掉）。重點片段跟著改：從上次寫備註那天移到今天。
+#[tauri::command]
+pub fn clip_set_note(app: AppHandle, state: State<AppState>, id: i64, note: String) -> Res<()> {
+    let store = state.store();
+    let Some(old_at) = store.set_note(id, &note, pastes_core::store::now_ms()).map_err(err)? else {
+        return Err("這筆紀錄已經不在了".into());
+    };
+    let days = [old_at.and_then(local_day), Some(chrono::Local::now().date_naive())];
+    refresh_days(&store, days.into_iter().flatten());
     drop(store);
     changed(&app, id);
     let _ = app.emit("daynote-changed", ());
@@ -391,12 +399,22 @@ pub fn clip_set_note(app: AppHandle, state: State<AppState>, id: i64, note: Stri
 
 /// 存「我的筆記」。還沒有日報檔也可以寫，會建立檔案。
 #[tauri::command]
-pub fn daynote_save_notes(state: State<AppState>, date: String, notes: String) -> Res<DayNoteView> {
+/// base 是畫面上次從檔案讀到的筆記：檔案裡的筆記跟它不一樣，表示在別處（例如 Obsidian）改過，
+/// 不蓋掉，回傳以「conflict:」開頭的錯誤讓畫面問使用者。force 表示使用者確定要蓋掉。
+pub fn daynote_save_notes(state: State<AppState>, date: String, notes: String, base: Option<String>, force: Option<bool>) -> Res<DayNoteView> {
     parse_day(&date)?;
     let store = state.store();
     let settings = store.settings().map_err(err)?;
     let path = day_path(&store, &settings, &date)?;
-    let d = daynote::update_file(&path, &date, |d| d.notes = notes.trim_end().to_string()).map_err(err)?;
+    let notes = notes.trim_end().to_string();
+    if !force.unwrap_or(false) {
+        if let (Some(base), Some(cur)) = (base, daynote::read_file(&path)) {
+            if cur.notes.trim() != base.trim() && cur.notes.trim() != notes.trim() {
+                return Err("conflict:日報檔裡的「我的筆記」在別處改過了".into());
+            }
+        }
+    }
+    let d = daynote::update_file(&path, &date, |d| d.notes = notes).map_err(err)?;
     Ok(DayNoteView::from(&d))
 }
 

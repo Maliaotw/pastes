@@ -62,6 +62,7 @@ CREATE INDEX IF NOT EXISTS clips_unpinned_recent ON clips(pinned, last_seen DESC
 CREATE INDEX IF NOT EXISTS clips_pinned ON clips(pinned, pin_sort);
 CREATE INDEX IF NOT EXISTS clips_ocr_todo ON clips(kind, ocr_status);
 CREATE INDEX IF NOT EXISTS clips_pin_group ON clips(pin_group);
+CREATE INDEX IF NOT EXISTS clips_noted ON clips(note_at) WHERE note IS NOT NULL;
 ";
 
 const SCHEMA: &str = r#"
@@ -384,36 +385,32 @@ impl Store {
 
     // ---------- 備註（第四期） ----------
 
-    /// 寫或改這一筆的備註；空白＝刪掉備註。回傳有沒有這筆。
-    pub fn set_note(&self, id: i64, note: &str, at: i64) -> Result<bool> {
-        let note = note.trim();
-        let n = if note.is_empty() {
-            self.conn.execute("UPDATE clips SET note = NULL, note_at = NULL WHERE id = ?1", [id])?
-        } else {
-            self.conn.execute("UPDATE clips SET note = ?2, note_at = ?3 WHERE id = ?1", params![id, note, at])?
+    /// 寫或改這一筆的備註；空白＝刪掉備註。回傳 None 表示沒有這筆，否則是改之前的 note_at
+    /// （那天日報的重點片段要跟著重列）。
+    pub fn set_note(&self, id: i64, note: &str, at: i64) -> Result<Option<Option<i64>>> {
+        let Some(old) = self.conn.query_row("SELECT note_at FROM clips WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional()? else {
+            return Ok(None);
         };
-        Ok(n == 1)
+        let note = note.trim();
+        if note.is_empty() {
+            self.conn.execute("UPDATE clips SET note = NULL, note_at = NULL WHERE id = ?1", [id])?;
+        } else {
+            self.conn.execute("UPDATE clips SET note = ?2, note_at = ?3 WHERE id = ?1", params![id, note, at])?;
+        }
+        Ok(Some(old))
     }
 
-    /// 這一筆複製過的日子（本地時間），由舊到新。
-    pub fn clip_days(&self, id: i64) -> Result<Vec<chrono::NaiveDate>> {
-        let mut st = self.conn.prepare("SELECT at FROM copy_events WHERE clip_id = ?1 ORDER BY at")?;
-        let ats = st.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut days: Vec<chrono::NaiveDate> = ats
-            .into_iter()
-            .filter_map(chrono::DateTime::from_timestamp_millis)
-            .map(|t| t.with_timezone(&chrono::Local).date_naive())
-            .collect();
-        days.dedup();
-        Ok(days)
+    /// 這一筆最後一次寫備註的時間；沒有這筆或沒有備註是 None。
+    pub fn note_at(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT note_at FROM clips WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional()?.flatten())
     }
 
-    /// 某一天的重點片段：有備註，而且備註是那天寫的或那天複製過。依寫備註的時間排序。
+    /// 某一天的重點片段：那天寫（或最後一次改）的備註，依時間排序。
+    /// 只看寫備註的日子、不看複製的日子：常用的釘選寫了說明，不該天天出現在重點片段。
     pub fn noted_on(&self, day: chrono::NaiveDate) -> Result<Vec<ClipView>> {
         let (s, e) = local_day_range(day);
         let sql = format!(
-            "SELECT {} FROM {} WHERE c.note IS NOT NULL AND ((c.note_at >= ?1 AND c.note_at < ?2) \
-             OR c.id IN (SELECT clip_id FROM copy_events WHERE at >= ?1 AND at < ?2)) ORDER BY c.note_at, c.id",
+            "SELECT {} FROM {} WHERE c.note IS NOT NULL AND c.note_at >= ?1 AND c.note_at < ?2 ORDER BY c.note_at, c.id",
             Self::COLS,
             Self::FROM
         );
@@ -788,13 +785,13 @@ impl Store {
         let short: Vec<&String> = q.terms.iter().filter(|t| t.chars().count() < 3).collect();
         // 每個字要出現在內容、來源 App，或使用者寫的備註裡
         for t in long {
-            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?) OR c.note LIKE ? ESCAPE '\\')");
+            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?) OR c.id IN (SELECT id FROM clips WHERE note IS NOT NULL AND note LIKE ? ESCAPE '\\'))");
             args.push(Box::new(fts_phrase(t)));
             args.push(Box::new(like_escape(t)));
         }
         for t in short {
             // trigram 索引至少要三個字，一兩個字（常見的中文詞）改用 LIKE 掃描
-            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE body LIKE ? ESCAPE '\\' OR app LIKE ? ESCAPE '\\') OR c.note LIKE ? ESCAPE '\\')");
+            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE body LIKE ? ESCAPE '\\' OR app LIKE ? ESCAPE '\\') OR c.id IN (SELECT id FROM clips WHERE note IS NOT NULL AND note LIKE ? ESCAPE '\\'))");
             args.push(Box::new(like_escape(t)));
             args.push(Box::new(like_escape(t)));
             args.push(Box::new(like_escape(t)));

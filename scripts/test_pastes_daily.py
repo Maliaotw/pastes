@@ -53,8 +53,12 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
             return f"## 今天做了什麼\n- 重啟服務 {cites}\n- 查訂單\n- 開會\n## 重要片段\n- 無\n## 待辦或未完成\n無"
         return f"<think>先想一下</think>## 今天做了什麼\n- 重啟服務並查訂單 {cites}\n## 重要片段\n- 無\n## 待辦或未完成\n無"
 
+    on_request = None  # 測試用：模型「思考中」時做點事（例如使用者同時改了日報檔）
+
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if FakeOllama.on_request:
+            FakeOllama.on_request()
         FakeOllama.prompts.append(body)
         FakeOllama.headers_seen.append({"path": self.path, **{k.lower(): v for k, v in self.headers.items()}})
         if FakeOllama.reject:
@@ -208,6 +212,7 @@ class PastesSourceTest(unittest.TestCase):
         FakeOllama.headers_seen = []
         FakeOllama.sloppy = False
         FakeOllama.reject = False
+        FakeOllama.on_request = None
 
     def tearDown(self):
         self.server.shutdown()
@@ -269,7 +274,7 @@ class PastesSourceTest(unittest.TestCase):
         r = self.run_script("--date", today)
         self.assertEqual(r.returncode, 0, r.stderr)
         prompt = FakeOllama.prompts[0]["messages"][-1]["content"]
-        self.assertIn("使用者備註：重啟 web 的指令", prompt)
+        self.assertIn("使用者今天的備註：重啟 web 的指令", prompt)
         self.assertIn("使用者今天自己寫的筆記", prompt)
         self.assertIn("結論：是權限問題", prompt)
         md = day_file.read_text(encoding="utf-8")
@@ -294,6 +299,61 @@ class PastesSourceTest(unittest.TestCase):
         self.assertNotIn("我改的", d.model)
         self.assertEqual(d.notes, "結論：是權限問題\n- 明天找 PM", "重新產生不動我的筆記")
         self.assertIn("不要刪我", d.extra)
+
+    def test_old_note_is_context_not_highlight(self):
+        """常用的釘選很久以前寫了說明，今天又複製：不列進今天的重點片段，送給模型時標成「之前寫的說明」。"""
+        import datetime as dt
+        import sqlite3
+        today = dt.date.today().isoformat()
+        with sqlite3.connect(self.home / "pastes.sqlite") as conn:
+            conn.execute("UPDATE clips SET note = '正式機的重啟指令', note_at = 1000 WHERE id = 1")
+        r = self.run_script("--date", today)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        prompt = FakeOllama.prompts[0]["messages"][-1]["content"]
+        self.assertIn("使用者之前寫的說明：正式機的重啟指令", prompt)
+        self.assertNotIn("使用者今天的備註", prompt)
+        d = pd.DayNote.parse((self.out / f"{today}.md").read_text(encoding="utf-8"))
+        self.assertEqual(d.marked, "")
+
+    def test_notes_written_while_model_runs_are_kept(self):
+        """按了重新產生、模型還在跑時使用者又在 App（或 Obsidian）寫了筆記：寫回時不能蓋掉。"""
+        import datetime as dt
+        today = dt.date.today().isoformat()
+        self.out.mkdir(parents=True)
+        f = self.out / f"{today}.md"
+        f.write_text(pd.DayNote(header=f"# {today} 剪貼簿日報", notes="開始前寫的").render(), encoding="utf-8")
+
+        def user_types():
+            d = pd.DayNote.parse(f.read_text(encoding="utf-8"))
+            d.notes = "開始前寫的\n模型跑的時候又寫了一行"
+            d.extra = "## Obsidian 加的\n別動我"
+            f.write_text(d.render(), encoding="utf-8")
+        FakeOllama.on_request = user_types
+        r = self.run_script("--date", today)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = pd.DayNote.parse(f.read_text(encoding="utf-8"))
+        self.assertEqual(d.notes, "開始前寫的\n模型跑的時候又寫了一行")
+        self.assertIn("別動我", d.extra)
+        self.assertIn("重啟服務", d.model)
+        self.assertFalse((self.out / f"{today}.md.tmp").exists())
+
+    def test_model_edited_while_running_is_not_overwritten(self):
+        import datetime as dt
+        today = dt.date.today().isoformat()
+        self.out.mkdir(parents=True)
+        f = self.out / f"{today}.md"
+        d0 = pd.DayNote(header=f"# {today} 剪貼簿日報")
+        d0.set_model_generated("## 今天做了什麼\n- 舊的")
+        f.write_text(d0.render(), encoding="utf-8")
+
+        def user_edits_model():
+            d = pd.DayNote.parse(f.read_text(encoding="utf-8"))
+            d.model = "## 今天做了什麼\n- 我在 Obsidian 改的"
+            f.write_text(d.render(), encoding="utf-8")
+        FakeOllama.on_request = user_edits_model
+        r = self.run_script("--date", today)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["status"], "edited")
+        self.assertIn("我在 Obsidian 改的", f.read_text(encoding="utf-8"))
 
     def test_legacy_file_is_upgraded(self):
         import datetime as dt

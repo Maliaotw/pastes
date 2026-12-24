@@ -137,6 +137,9 @@ describe("第二期按鍵", () => {
     expect(keyToAction(k("t", { metaKey: true }))).toEqual({ type: "pinScreen" });
     expect(keyToAction(k("e", { metaKey: true }))).toEqual({ type: "note" });
     expect(keyToAction(k("e"))).toBeNull(); // 沒按 ⌘ 是打字
+    // 注音／拼音按 Enter 確認選字：WKWebView 送來的 keydown 是 isComposing=false、keyCode=229，不能當成貼上
+    expect(keyToAction({ ...k("Enter"), keyCode: 229 })).toBeNull();
+    expect(keyToAction(k("Enter", { isComposing: true }))).toBeNull();
     expect(keyToAction(k("y", { metaKey: true }))).toEqual({ type: "preview" });
     // 搜尋框空白時 Space 開大預覽；有字時 Space 是打字
     expect(keyToAction(k(" "), true)).toEqual({ type: "preview" });

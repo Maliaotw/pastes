@@ -222,6 +222,26 @@ pub fn update_file(path: &std::path::Path, date: &str, f: impl FnOnce(&mut DayNo
     Ok(d)
 }
 
+/// 某一天日報「重點片段」該有的內容（每筆一行）。
+pub fn marked_for(store: &crate::Store, day: chrono::NaiveDate) -> anyhow::Result<String> {
+    Ok(store
+        .noted_on(day)?
+        .iter()
+        .map(|c| marked_line(c.id, c.kind.as_str(), &c.title, c.shot, c.note.as_deref().unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// 依資料庫重列這天日報的重點片段。沒有日報檔、也沒有重點片段時不建立檔案。
+pub fn refresh_marked(store: &crate::Store, path: &std::path::Path, day: chrono::NaiveDate) -> anyhow::Result<()> {
+    let marked = marked_for(store, day)?;
+    if marked.is_empty() && !path.exists() {
+        return Ok(());
+    }
+    update_file(path, &day.format("%Y-%m-%d").to_string(), |d| d.marked = marked)?;
+    Ok(())
+}
+
 /// 還沒有日報檔時的檔頭。
 pub fn skeleton_header(date: &str) -> String {
     format!("# {date} 剪貼簿日報\n\n> 還沒產生總結。")

@@ -28,6 +28,8 @@ pub struct ExportItem {
     pub image_path: Option<String>,
     /// 範圍內每一次複製的時間
     pub copied_at: Vec<String>,
+    /// 使用者寫的備註（第四期）
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,7 +55,8 @@ impl Store {
             "SELECT c.id, c.kind, c.shot, c.text, c.masked, c.redacted, c.ocr, c.ocr_masked, c.source_app, c.first_seen, c.last_seen,
                     c.copy_count, c.pinned, g.name,
                     (SELECT b.path FROM blobs b WHERE b.clip_id = c.id AND b.format = 'public.png' LIMIT 1),
-                    (SELECT GROUP_CONCAT(at) FROM (SELECT at FROM copy_events WHERE clip_id = c.id AND at >= ?1 AND at < ?2 ORDER BY at))
+                    (SELECT GROUP_CONCAT(at) FROM (SELECT at FROM copy_events WHERE clip_id = c.id AND at >= ?1 AND at < ?2 ORDER BY at)),
+                    c.note
              FROM clips c LEFT JOIN pin_groups g ON g.id = c.pin_group
              WHERE c.id IN (SELECT clip_id FROM copy_events WHERE at >= ?1 AND at < ?2)
                 OR (?3 AND c.id NOT IN (SELECT clip_id FROM copy_events))
@@ -93,6 +96,7 @@ impl Store {
                     pinned: r.get(12)?,
                     pin_group: r.get(13)?,
                     image_path: r.get(14)?,
+                    note: r.get(16)?,
                     copied_at: events.unwrap_or_default().split(',').filter_map(|x| x.parse::<i64>().ok()).map(iso).collect(),
                 })
             })?
@@ -173,6 +177,9 @@ pub fn to_markdown(x: &Export) -> String {
             });
         }
         out.push_str(&format!("\n### #{} · {}\n\n", it.id, meta.join(" · ")));
+        if let Some(n) = &it.note {
+            out.push_str(&format!("✎ {}\n\n", n.split_whitespace().collect::<Vec<_>>().join(" ")));
+        }
         match it.kind {
             Kind::Image => {
                 if let Some(p) = &it.image_path {

@@ -344,6 +344,9 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
     }
     case "daynote_save_notes": {
       const d = dayNote(String(args.date));
+      const base = args.base as string | null;
+      if (!args.force && base !== null && base !== undefined && d.notes.trim() !== base.trim() && d.notes.trim() !== String(args.notes ?? "").trim())
+        throw "conflict:日報檔裡的「我的筆記」在別處改過了";
       d.notes = String(args.notes ?? "").trimEnd();
       return { ...d, plain: plain(d) };
     }
@@ -356,7 +359,10 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
     case "summary_run": {
       const date = String(args.date);
       const d = dayNote(date);
-      if (d.model_edited && !args.overwrite) return null;
+      if (d.model_edited && !args.overwrite) {
+        setTimeout(() => emit("summary-status", { date, status: "edited", message: "模型總結被手動改過，沒有重新產生" }), 100);
+        return null;
+      }
       emit("summary-status", { date, status: "running", message: null });
       setTimeout(() => {
         d.model = SUMMARY_MODEL;

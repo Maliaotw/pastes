@@ -29,6 +29,9 @@
   let notesErr = $state("");
   let notesTimer: ReturnType<typeof setTimeout> | null = null;
   let notesDate = "";
+  // 上次從檔案讀到的筆記；存檔時檔案裡的跟它不一樣，就是在別處（例如 Obsidian）改過
+  let notesBase: string | null = null;
+  let conflict = $state(false);
 
   const today = $derived(isoDate(new Date()));
   const note = $derived(info?.note ?? null);
@@ -52,10 +55,12 @@
       info = got;
       running = info.running;
       // 正在打字時不要用檔案內容蓋掉文字框
-      if (!keepNotes || !notesTimer) {
+      if (!keepNotes || (!notesTimer && !conflict && notesText === (notesBase ?? ""))) {
         notesText = info.note?.notes ?? "";
         notesDate = date;
+        conflict = false;
       }
+      if (!notesTimer && !conflict) notesBase = info.note?.notes ?? "";
     } catch (e) {
       error = String(e);
       info = null;
@@ -72,17 +77,35 @@
     void load();
   });
 
-  async function saveNotes(d: string, text: string) {
+  async function saveNotes(d: string, text: string, force = false) {
     notesState = "saving";
     try {
-      const saved = await api.saveDayNotes(d, text);
+      const saved = await api.saveDayNotes(d, text, d === notesDate ? notesBase : null, force);
       if (d === date && info) info.note = saved;
+      if (d === notesDate) notesBase = saved.notes;
       notesState = "saved";
       notesErr = "";
+      conflict = false;
     } catch (e) {
-      notesState = "error";
-      notesErr = String(e);
+      const msg = String(e);
+      if (msg.startsWith("conflict:")) {
+        conflict = true;
+        notesState = "";
+      } else {
+        notesState = "error";
+        notesErr = msg;
+      }
     }
+  }
+
+  /** 檔案在別處改過：用檔案的版本（丟掉這邊沒存的字）。 */
+  async function takeFile() {
+    conflict = false;
+    notesBase = null;
+    const got = await api.summaryGet(date);
+    info = got;
+    notesText = got.note?.notes ?? "";
+    notesBase = notesText;
   }
 
   function onNotesInput() {
@@ -174,11 +197,15 @@
       running = ev.status === "running";
       if (!running) void load(true);
       if (ev.status === "error") runMsg = ev.message ?? "產生失敗";
-      if (ev.status === "edited") runMsg = ev.message ?? "模型總結被手動改過，沒有重新產生";
+      // 在 Obsidian 改了模型那一段、畫面還不知道：照樣先問要不要蓋掉
+      if (ev.status === "edited") askOverwrite = true;
     });
     // 改了某一筆的備註：重點片段可能變了
     const off2 = on("daynote-changed", () => void load(true));
     const flush = () => void flushNotes();
+    // 回到這個視窗時重讀檔案：可能剛在 Obsidian 改過（正在打字、還沒存的不蓋掉）
+    const onFocus = () => { if (!notesTimer && !editingModel) void load(true); };
+    window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onKey);
     window.addEventListener("beforeunload", flush);
     document.addEventListener("visibilitychange", flush);
@@ -188,6 +215,7 @@
       off2.then((f) => f());
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", flush);
     };
   });
@@ -289,6 +317,16 @@
             {#if notesState === "saving"}儲存中…{:else if notesState === "saved"}已儲存{:else if notesState === "error"}<span class="bad">沒存到：{notesErr}</span>{/if}
           </span>
         </div>
+        {#if conflict}
+          <div class="box warn" role="alertdialog" aria-labelledby="cf-t">
+            <strong id="cf-t">日報檔的「我的筆記」在別處改過了（例如 Obsidian）</strong>
+            <span>這邊打的字還沒存。要用哪一份？</span>
+            <div class="row">
+              <button type="button" class="btn" onclick={takeFile}>用檔案裡的（丟掉這邊的）</button>
+              <button type="button" class="btn danger" onclick={() => saveNotes(notesDate || date, notesText, true)}>用這邊的蓋掉檔案</button>
+            </div>
+          </div>
+        {/if}
         <textarea class="notes" bind:value={notesText} oninput={onNotesInput} onblur={() => void flushNotes()}
           placeholder="直接寫：今天的結論、想法、明天要做的…（停手 1 秒自動存，重新產生總結也不會動到）"
           aria-label="我的筆記"></textarea>

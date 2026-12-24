@@ -35,7 +35,8 @@ export const api = {
   summaryRun: (date: string, overwrite = false) => call<void>("summary_run", { date, overwrite }),
   // 第四期：備註與日報筆記
   setNote: (id: number, note: string) => call<void>("clip_set_note", { id, note }),
-  saveDayNotes: (date: string, notes: string) => call<DayNote>("daynote_save_notes", { date, notes }),
+  saveDayNotes: (date: string, notes: string, base: string | null, force = false) =>
+    call<DayNote>("daynote_save_notes", { date, notes, base, force }),
   saveDayModel: (date: string, model: string) => call<DayNote>("daynote_save_model", { date, model }),
   llmKeyStatus: (provider: string) => call<boolean>("llm_key_status", { provider }),
   llmSetKey: (provider: string, key: string) => call<void>("llm_set_key", { provider, key }),

@@ -381,8 +381,8 @@ if [ -z "$FPORT" ]; then fail P3-llm "假的模型服務沒起來"; else
   vjs main "$W"' btn("重新產生").click(); return 1' >/dev/null
   regen_wait "$n0" '還沒產生總結'; sleep 1
   sent=$(tail -n +$((n0 + 1)) "$FAKELOG")
-  if echo "$sent" | grep -q "使用者備註：$NOTE" && echo "$sent" | grep -q '使用者今天自己寫的筆記' && echo "$sent" | grep -q "$DN"; then
-    pass P4-summary-input "重新產生時送給模型的內容包含紀錄備註（使用者備註：${NOTE}）與日報上的「我的筆記」"
+  if echo "$sent" | grep -q "使用者今天的備註：$NOTE" && echo "$sent" | grep -q '使用者今天自己寫的筆記' && echo "$sent" | grep -q "$DN"; then
+    pass P4-summary-input "重新產生時送給模型的內容包含紀錄備註（使用者今天的備註：${NOTE}）與日報上的「我的筆記」"
   else fail P4-summary-input "送出的內容沒有備註或筆記（$(echo "$sent" | wc -c | tr -d ' ') 字元）"; fi
   # 改模型區 → 重新產生會先問；取消不動，確定才蓋掉，筆記與重點片段都還在
   r=$(vjs main "$W"' btn("編輯").click(); for(let i=0;i<30&&!document.querySelector("textarea.model-edit");i++) await w(50); const ta=document.querySelector("textarea.model-edit"); ta.value=ta.value.replace("假模型寫的重點","假模型寫的重點（驗收改的）"); ta.dispatchEvent(new Event("input",{bubbles:true})); btn("儲存").click(); for(let i=0;i<40&&!/你改過/.test(document.querySelector(".meta")?.innerText||"");i++) await w(50); btn("重新產生").click(); await w(300); const asked=!!document.querySelector(".box.warn"); btn("取消").click(); await w(200); return asked+"|"+/你改過/.test(document.querySelector(".meta")?.innerText||"")' 15)

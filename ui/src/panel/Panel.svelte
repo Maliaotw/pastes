@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { api, on, fileSrc } from "../lib/api";
-  import { keyToAction, clampIndex, type Action } from "../lib/keymap";
+  import { keyToAction, clampIndex, composing, type Action } from "../lib/keymap";
   import { highlight, searchTerms } from "../lib/highlight";
   import { relTime, clockTime, pauseText, bytes } from "../lib/format";
   import { FILTERS, KIND_INFO, kindLabel, type Clip, type Filter, type PasteMode, type Status } from "../lib/types";
@@ -223,7 +223,7 @@
   }
 
   function onNoteKey(e: KeyboardEvent) {
-    if (e.isComposing) return;
+    if (composing(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -298,7 +298,7 @@
   }
 
   function onMenuKey(e: KeyboardEvent) {
-    if (e.isComposing) return;
+    if (composing(e)) return;
     const n = menuItems.length;
     if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k")) {
       e.preventDefault();
@@ -324,7 +324,7 @@
 
   function onKey(e: KeyboardEvent) {
     // 大預覽開著時：Esc 先關預覽
-    if (previewOpen && e.key === "Escape" && !e.isComposing) {
+    if (previewOpen && e.key === "Escape" && !composing(e)) {
       e.preventDefault();
       previewOpen = false;
       return;

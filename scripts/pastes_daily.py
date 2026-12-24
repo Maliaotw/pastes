@@ -132,6 +132,7 @@ class Item:
     files: list[str] = field(default_factory=list)
     note: str | None = None  # 視覺模型對圖片的描述；兩種總結方式都會帶上
     user_note: str | None = None  # 使用者在 pastes 裡寫在這一筆上的備註（第四期）
+    note_today: bool = False  # 備註是這天寫的（重點）；不是的話只是這段內容的說明
 
 
 def columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -246,15 +247,16 @@ def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.date
     e_ms = int(end.timestamp() * 1000)
     cols = columns(conn, "clips")
     shot_col = "c.shot" if "SHOT" in cols else "0"
-    note_col = "c.note" if "NOTE" in cols else "NULL"
+    note_col = "c.note, c.note_at" if "NOTE" in cols else "NULL, NULL"
     q = f"""SELECT c.id, e.at, e.source_app, c.source_app, c.source_bundle, c.kind, c.text, {shot_col}, {note_col}
            FROM copy_events e JOIN clips c ON c.id = e.clip_id
            WHERE e.at >= ? AND e.at < ?
            ORDER BY e.at, e.id"""
     days: dict[int, dict] = {}
-    for cid, at, ev_app, clip_app, bundle, kind, text, shot, note in conn.execute(q, (s_ms, e_ms)):
+    for cid, at, ev_app, clip_app, bundle, kind, text, shot, note, note_at in conn.execute(q, (s_ms, e_ms)):
         d = days.setdefault(cid, {"at": at, "apps": [], "clip_app": clip_app, "bundle": bundle,
-                                  "kind": kind, "text": text, "shot": shot, "note": note})
+                                  "kind": kind, "text": text, "shot": shot, "note": note,
+                                  "note_today": bool(note_at and s_ms <= note_at < e_ms)})
         if ev_app and ev_app not in d["apps"]:
             d["apps"].append(ev_app)
     items: list[Item] = []
@@ -273,7 +275,8 @@ def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.date
             app = "從 pastes 歷史貼上"
         else:
             app = d["clip_app"] or d["bundle"] or ""
-        it = Item(pk=cid, when=when, app=app, title="", shot=bool(d["shot"]), user_note=d["note"] or None)
+        it = Item(pk=cid, when=when, app=app, title="", shot=bool(d["shot"]), user_note=d["note"] or None,
+                  note_today=d["note_today"])
         kind, text = d["kind"], d["text"]
         if kind == "file":
             it.files = [line for line in (text or "").splitlines() if line]
@@ -342,7 +345,7 @@ def item_lines(it: Item, head: str, max_chars_per_item: int) -> tuple[list[str],
     if it.user_note:
         note, n = redact(it.user_note.strip())
         redacted += n
-        out.append(f"{head} 使用者備註：{note}")
+        out.append(f"{head} {'使用者今天的備註' if it.note_today else '使用者之前寫的說明'}：{note}")
     # 文字本身有換行時，一筆會占好幾行
     return "\n".join(out).splitlines(), redacted
 
@@ -376,7 +379,8 @@ SYSTEM_PROMPT = """你是使用者的工作日誌助理。下面是使用者今�
 ## 待辦或未完成
 （從內容推測的未完成事項，沒有就寫「無」）
 不要捏造剪貼簿裡沒有的事；推測的內容標【推測】。
-帶「使用者備註」的是使用者自己標為重要的內容，備註說明了它的用途，請優先寫進總結。
+帶「使用者今天的備註」的是使用者今天標為重要的內容，請優先寫進總結；
+「使用者之前寫的說明」只是解釋那段內容是什麼（例如常用指令的用途），不代表今天的重點。
 最後如果附了「使用者今天自己寫的筆記」，那是使用者親手寫的，比剪貼簿更可靠：用它來歸納主題、
 判斷哪些事做完了，但不要逐字抄進總結（筆記會另外原樣放在日報裡）。
 筆記沒有編號：只有剪貼簿裡真的有相關內容時才附那幾筆的編號，不要把筆記的內容掛到不相干的編號上；
@@ -485,7 +489,7 @@ def marked_line(cid: int, kind: str, title: str, shot: bool, note: str) -> str:
 
 
 def load_marked(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -> str:
-    """當天的重點片段：寫了備註，而且備註是那天寫的或那天複製過（和 App 的 Store::noted_on 相同）。"""
+    """當天的重點片段：那天寫（或最後一次改）的備註（和 App 的 Store::noted_on 相同）。"""
     cols = columns(conn, "clips")
     if "NOTE" not in cols:
         return ""
@@ -493,8 +497,7 @@ def load_marked(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) 
     shot_col = "c.shot" if "SHOT" in cols else "0"
     rows = conn.execute(
         f"""SELECT c.id, c.kind, COALESCE(c.masked, c.text), {shot_col}, c.note FROM clips c
-            WHERE c.note IS NOT NULL AND ((c.note_at >= ?1 AND c.note_at < ?2)
-              OR c.id IN (SELECT clip_id FROM copy_events WHERE at >= ?1 AND at < ?2))
+            WHERE c.note IS NOT NULL AND c.note_at >= ?1 AND c.note_at < ?2
             ORDER BY c.note_at, c.id""", (s_ms, e_ms)).fetchall()
     out = []
     for cid, kind, text, shot, note in rows:
@@ -968,7 +971,10 @@ def main() -> None:
     existing.header = header.strip()
     existing.set_model_generated(summary)
     existing.marked = marked
-    out.write_text(existing.render(), encoding="utf-8")
+    # 先寫暫存檔再換名字：App 同時在存筆記時，不會讀到寫一半的檔案
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(existing.render(), encoding="utf-8")
+    os.replace(tmp, out)
     print(f"已寫入 {out}")
     if STATUS_JSON:
         print(json.dumps({"status": "ok" if records else "empty", "path": str(out), "clip_count": len(items),

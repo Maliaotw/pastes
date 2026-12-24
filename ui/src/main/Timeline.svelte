@@ -3,6 +3,7 @@
   import { onMount, tick } from "svelte";
   import { api, fileSrc, on } from "../lib/api";
   import { dateLabel, isoDate, shiftDate } from "../lib/format";
+  import { composing } from "../lib/keymap";
   import { KIND_INFO, kindLabel, type DayEntry, type DayInfo } from "../lib/types";
 
   let { focus = null, onSummary }: { focus?: { date: string; clip: number | null } | null; onSummary: (date: string) => void } = $props();
@@ -79,7 +80,7 @@
   }
 
   function onNoteKey(ev: KeyboardEvent, e: DayEntry) {
-    if (ev.isComposing) return;
+    if (composing(ev)) return;
     if (ev.key === "Escape") {
       ev.preventDefault();
       noteFor = null;

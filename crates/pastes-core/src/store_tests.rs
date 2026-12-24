@@ -452,8 +452,11 @@ fn export_markdown_and_json() {
     s.record(&text("SELECT 1;\n-- ``` 內容有反引號", "DataGrip", t0 + 2000), MB).unwrap();
     let img = s.record(&shot_cap(60, t0 + 3000), MB).unwrap();
     s.set_ocr(img.id, Some("畫面上的錯誤訊息"), "done").unwrap();
+    s.set_note(img.id, "上線後\n第一次出現", t0 + 4000).unwrap();
     s.record(&text("前天的", "Notes", t0 - 2 * 86_400_000), MB).unwrap();
     let x = s.export(Some(today), false).unwrap();
+    assert_eq!(x.items.iter().find(|i| i.id == img.id).unwrap().note.as_deref(), Some("上線後\n第一次出現"));
+    assert!(crate::export::to_markdown(&x).contains("✎ 上線後 第一次出現"), "匯出帶備註");
     assert_eq!(x.items.len(), 3);
     let md = crate::export::to_markdown(&x);
     assert!(md.contains("# pastes 匯出："));
@@ -527,8 +530,8 @@ fn clip_notes_search_retention_and_day() {
     let old = now - 100 * 86_400_000;
     let a = s.record(&text("kubectl rollout restart deploy/api", "iTerm2", old), MB).unwrap().id;
     let b = s.record(&text("另一筆很久以前", "iTerm2", old), MB).unwrap().id;
-    assert!(s.set_note(a, "  修好 api 卡住的方法  ", old + 1000).unwrap());
-    assert!(!s.set_note(99_999, "沒有這筆", now).unwrap());
+    assert_eq!(s.set_note(a, "  修好 api 卡住的方法  ", old + 1000).unwrap(), Some(None), "第一次寫：之前沒有備註");
+    assert_eq!(s.set_note(99_999, "沒有這筆", now).unwrap(), None);
     let v = s.get(a).unwrap().unwrap();
     assert_eq!(v.note.as_deref(), Some("修好 api 卡住的方法"));
     assert_eq!(v.note_at, Some(old + 1000));
@@ -541,14 +544,19 @@ fn clip_notes_search_retention_and_day() {
     let noted = s.noted_on(day).unwrap();
     assert_eq!(noted.iter().map(|c| c.id).collect::<Vec<_>>(), vec![a]);
     assert!(s.noted_on(day + chrono::Duration::days(1)).unwrap().is_empty());
+    // 今天又複製了這一筆：備註不是今天寫的，不列進今天的重點片段（常用的釘選不該天天出現）
+    s.record(&text("kubectl rollout restart deploy/api", "iTerm2", now - 1000), MB).unwrap();
+    let today = chrono::Local::now().date_naive();
+    assert!(s.noted_on(today).unwrap().is_empty());
+    assert_eq!(s.note_at(a).unwrap(), Some(old + 1000));
     // 寫了備註的不會被保留天數刪掉，複製紀錄也留著
     assert_eq!(s.purge(90, now).unwrap(), 1);
     assert!(s.get(b).unwrap().is_none());
     assert!(s.get(a).unwrap().is_some());
     let ev: i64 = s.conn().query_row("SELECT COUNT(*) FROM copy_events WHERE clip_id = ?1", [a], |r| r.get(0)).unwrap();
-    assert_eq!(ev, 1);
+    assert_eq!(ev, 2, "很久以前那次和今天這次");
     // 清掉備註＝空白
-    assert!(s.set_note(a, "   ", now).unwrap());
+    assert_eq!(s.set_note(a, "   ", now).unwrap(), Some(Some(old + 1000)), "回傳改之前寫備註的時間");
     let v = s.get(a).unwrap().unwrap();
     assert!(v.note.is_none() && v.note_at.is_none());
     assert!(q(&s, "卡住的方法").is_empty());
@@ -560,13 +568,13 @@ fn migrates_v2_database_adds_note_columns() {
     let d = tempfile::tempdir().unwrap();
     {
         let s = Store::open(d.path()).unwrap();
-        s.conn().execute_batch("ALTER TABLE clips DROP COLUMN note; ALTER TABLE clips DROP COLUMN note_at; PRAGMA user_version = 2;").unwrap();
+        s.conn().execute_batch("DROP INDEX clips_noted; ALTER TABLE clips DROP COLUMN note; ALTER TABLE clips DROP COLUMN note_at; PRAGMA user_version = 2;").unwrap();
     }
     let mut s = Store::open(d.path()).unwrap();
     let v: i64 = s.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
     assert_eq!(v, 3);
     let id = s.record(&text("升級後寫備註", "A", now_ms()), MB).unwrap().id;
-    assert!(s.set_note(id, "可以", now_ms()).unwrap());
+    assert!(s.set_note(id, "可以", now_ms()).unwrap().is_some());
     drop(s);
     Store::open(d.path()).unwrap();
 }

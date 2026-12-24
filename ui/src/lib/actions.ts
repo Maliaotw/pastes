@@ -39,7 +39,7 @@ export function actionsFor(c: Clip | null, ocrOn = true): MenuAction[] {
     { id: "plain", label: "貼成純文字", key: "⇧↵", disabled: img ? "圖片沒有純文字" : null },
     { id: "copy", label: "只複製", key: "⌘↵", disabled: null },
     { id: "pin", label: c.pinned ? "取消釘選" : "釘選", key: "⌘P", disabled: null },
-    { id: "pinScreen", label: "釘到螢幕", key: "⌘T", disabled: img ? null : "第二期只能釘圖片" },
+    { id: "pinScreen", label: "釘到螢幕", key: "⌘T", disabled: null },
     { id: "copyOcr", label: "複製圖中文字", key: "", disabled: hasOcr ? null : ocrWhy ?? "還沒有辨識出文字" },
     { id: "toggleShot", label: c.shot ? "取消截圖標記" : "標成截圖", key: "", disabled: img ? null : "只有圖片可以標成截圖" },
     { id: "showInMain", label: "在主視窗的時間軸顯示", key: "", disabled: null },

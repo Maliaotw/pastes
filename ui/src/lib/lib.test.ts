@@ -141,7 +141,7 @@ describe("第二期按鍵", () => {
 describe("⌘K 動作選單", () => {
   it("圖片與文字的動作不同", () => {
     const text = actionsFor(baseClip());
-    expect(text.find((a) => a.id === "pinScreen")?.disabled).toBeTruthy();
+    expect(text.find((a) => a.id === "pinScreen")?.disabled).toBeNull(); // 第三期起文字也能釘（卡片）
     expect(text.find((a) => a.id === "copyOcr")?.disabled).toBeTruthy();
     expect(text.find((a) => a.id === "plain")?.disabled).toBeNull();
     const img = actionsFor(baseClip({ kind: "image", ocr: "錯誤訊息", ocr_status: "done", shot: true }));

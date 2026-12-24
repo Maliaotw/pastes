@@ -112,7 +112,8 @@
         const buf = await invoke<ArrayBuffer>("capture_image");
         bmp = await createImageBitmap(new Blob([buf], { type: "image/png" }));
       } else {
-        // 用瀏覽器開（npm run dev）時畫一張示範背景
+        // 用瀏覽器開（npm run dev）時畫一張示範背景；?bg=圖片網址 可以換成真的畫面（看操作體驗、拍說明圖用）
+        const bg = new URLSearchParams(location.search).get("bg");
         const c = document.createElement("canvas");
         c.width = W * 2;
         c.height = H * 2;
@@ -124,6 +125,12 @@
         g.fillRect(0, 0, c.width, c.height);
         g.fillStyle = "#fff";
         g.fillRect(200, 200, 700, 400);
+        if (bg) {
+          const im = new Image();
+          im.src = bg;
+          await im.decode();
+          g.drawImage(im, 0, 0, c.width, c.height);
+        }
         bmp = await createImageBitmap(c);
         info = { index: 0, x: 0, y: 0, width: W, height: H, scale: 2, windows: [[100, 100, 350, 200]] };
       }

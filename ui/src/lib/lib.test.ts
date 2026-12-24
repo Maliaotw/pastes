@@ -66,7 +66,12 @@ describe("markdown", () => {
     expect(html).toContain("<p>段落</p>");
     expect(escapeHtml(`"'`)).toBe("&quot;&#39;");
   });
-  it("缺編號的段落照常顯示", () => {
+  it("重點片段一行：反引號內容與來源編號", () => {
+    const html = renderMarkdown("- `kubectl get pods` — 看狀態 [#3]");
+    expect(html).toContain("<code>kubectl get pods</code>");
+    expect(html).toContain('data-ids="3"');
+  });
+    it("缺編號的段落照常顯示", () => {
     expect(renderMarkdown("- 沒有編號的一點")).toContain("<li>沒有編號的一點</li>");
   });
 });
@@ -130,6 +135,8 @@ describe("第二期按鍵", () => {
   it("⌘K、⌘T、⌘Y、Space", () => {
     expect(keyToAction(k("k", { metaKey: true }))).toEqual({ type: "menu" });
     expect(keyToAction(k("t", { metaKey: true }))).toEqual({ type: "pinScreen" });
+    expect(keyToAction(k("e", { metaKey: true }))).toEqual({ type: "note" });
+    expect(keyToAction(k("e"))).toBeNull(); // 沒按 ⌘ 是打字
     expect(keyToAction(k("y", { metaKey: true }))).toEqual({ type: "preview" });
     // 搜尋框空白時 Space 開大預覽；有字時 Space 是打字
     expect(keyToAction(k(" "), true)).toEqual({ type: "preview" });
@@ -155,7 +162,12 @@ describe("⌘K 動作選單", () => {
     const ids = img.map((a) => a.id);
     for (const id of ["paste", "plain", "copy", "pin", "pinScreen", "copyOcr", "showInMain", "delete"]) expect(ids).toContain(id);
   });
-  it("打字篩選", () => {
+  it("寫備註：有備註時改成「改備註」", () => {
+    expect(actionsFor(baseClip()).find((a) => a.id === "note")).toMatchObject({ label: "寫備註", key: "⌘E", disabled: null });
+    expect(actionsFor(baseClip({ note: "部署用" })).find((a) => a.id === "note")?.label).toBe("改備註");
+    expect(filterActions(actionsFor(baseClip()), "備註").map((a) => a.id)).toEqual(["note"]);
+  });
+    it("打字篩選", () => {
     const all = actionsFor(baseClip({ kind: "image" }));
     expect(filterActions(all, "釘").map((a) => a.id)).toEqual(["pin", "pinScreen"]);
     expect(filterActions(all, "  ").length).toBe(all.length);

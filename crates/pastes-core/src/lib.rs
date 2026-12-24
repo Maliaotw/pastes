@@ -7,6 +7,7 @@ pub mod model;
 pub mod privacy;
 pub mod query;
 pub mod redact;
+pub mod daynote;
 pub mod export;
 pub mod settings;
 pub mod shot;

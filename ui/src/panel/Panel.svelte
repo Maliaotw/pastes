@@ -25,6 +25,10 @@
   let menuInput: HTMLInputElement | undefined = $state();
   let previewOpen = $state(false);
   let ocrRevealed = $state<{ id: number; text: string } | null>(null);
+  // 第四期：⌘E 在這一筆寫備註
+  let noteFor = $state<number | null>(null);
+  let noteDraft = $state("");
+  let noteEl: HTMLTextAreaElement | undefined = $state();
 
   let seq = 0;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -98,6 +102,7 @@
     revealed = null;
     ocrRevealed = null;
     menuOpen = false;
+    noteFor = null;
     previewOpen = false;
     toast = "";
     await Promise.all([load("", "all", false), loadStatus()]);
@@ -180,6 +185,52 @@
       case "pinScreen":
         await pinScreen();
         break;
+      case "note":
+        await startNote();
+        break;
+    }
+  }
+
+  async function startNote() {
+    const c = current;
+    if (!c) return;
+    previewOpen = false;
+    noteFor = c.id;
+    noteDraft = c.note ?? "";
+    await tick();
+    noteEl?.focus();
+    noteEl?.setSelectionRange(noteDraft.length, noteDraft.length);
+  }
+
+  function cancelNote() {
+    noteFor = null;
+    input?.focus();
+  }
+
+  async function saveNote() {
+    const id = noteFor;
+    if (id === null) return;
+    const text = noteDraft.trim();
+    try {
+      await api.setNote(id, text);
+      noteFor = null;
+      say(text ? "已存備註，會列進今天日報的重點片段" : "已刪掉備註");
+      await load(query, filter, true);
+    } catch (e) {
+      say(String(e));
+    }
+    input?.focus();
+  }
+
+  function onNoteKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelNote();
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void saveNote();
     }
   }
 
@@ -218,6 +269,9 @@
         break;
       case "pinScreen":
         await pinScreen();
+        break;
+      case "note":
+        await startNote();
         break;
       case "copyOcr":
         try {
@@ -445,6 +499,7 @@
               <span class={["title", { "mono": c.kind === "code" }]}>
                 {#each highlight(rowTitle(c), terms) as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}
               </span>
+              {#if c.note}<span class="rnote">✎ {#each highlight(c.note.split("\n")[0], terms) as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}</span>{/if}
               <span class="meta">{kindLabel(c)} · {c.source_app ?? "未知來源"} · {relTime(c.last_seen)}{c.copy_count > 1 ? ` · ${c.copy_count} 次` : ""}</span>
             </span>
             {#if c.pin_slot}<span class="hk" aria-label={`⌘${c.pin_slot} 直接貼上`}>⌘{c.pin_slot}</span>{/if}
@@ -494,6 +549,15 @@
             <pre class={{ "mono": current.kind === "code" }}>{current.body}{current.body_truncated ? "\n…（太長，只顯示前 20000 字）" : ""}</pre>
           {/if}
         </div>
+        {#if noteFor === current.id}
+          <div class="note-edit">
+            <label for="note-in" class="small">這一筆的備註（↵ 存、⇧↵ 換行、Esc 取消；清空再存＝刪掉）</label>
+            <textarea id="note-in" bind:this={noteEl} bind:value={noteDraft} onkeydown={onNoteKey} rows="3"
+              placeholder="這是什麼、為什麼留著…會列進今天日報的重點片段"></textarea>
+          </div>
+        {:else if current.note}
+          <button type="button" class="note-show" onclick={startNote} title="⌘E 改備註"><span aria-hidden="true">✎</span> {current.note}</button>
+        {/if}
         {#if current.pin_slot}<p class="small accent">已釘選 · ⌘{current.pin_slot} 可直接貼上</p>{:else if current.pinned}<p class="small accent">已釘選</p>{/if}
         <div class="actions">
           <button type="button" class="btn primary" onclick={() => doPaste("paste")}>貼上 ↵</button>
@@ -510,7 +574,7 @@
   </div>
 
   <div class="foot" aria-hidden="true">
-    <span>↵ 貼上</span><span>⇧↵ 純文字</span><span>⌘K 動作</span><span>{query ? "⌘Y" : "Space"} 大預覽</span>{#if current}<span>⌘T 釘到螢幕</span>{/if}<span>⌘P 釘選</span><span>Esc 收起</span>
+    <span>↵ 貼上</span><span>⇧↵ 純文字</span><span>⌘K 動作</span><span>{query ? "⌘Y" : "Space"} 大預覽</span>{#if current}<span>⌘T 釘到螢幕</span>{/if}<span>⌘P 釘選</span>{#if current}<span>⌘E 備註</span>{/if}<span>Esc 收起</span>
   </div>
 
   {#if previewOpen && current}
@@ -622,6 +686,10 @@
   .none-act { padding: 8px 10px; }
   .txt { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
   .title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rnote { font-size: 12px; color: var(--accent-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .note-edit { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+  .note-edit textarea { font: inherit; font-size: 13px; line-height: 1.5; border: 1px solid var(--accent); border-radius: 8px; padding: 6px 8px; background: var(--bg); color: var(--fg); resize: vertical; }
+  .note-show { margin-top: 8px; text-align: left; border: 1px dashed var(--border-strong); background: var(--accent-soft); color: var(--accent-text); border-radius: 8px; padding: 6px 8px; font-size: 13px; white-space: pre-wrap; }
   .meta { font-size: 12px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mono { font-family: var(--mono); }
   .hk { font-size: 11px; color: var(--fg-3); font-family: var(--mono); }

@@ -299,7 +299,7 @@ fn migrates_v1_database() {
     }
     let s = Store::open(d.path()).unwrap();
     let v: i64 = s.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(v, 2);
+    assert_eq!(v, 3);
     let pins = s.pinned_all().unwrap();
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].pin_slot, Some(1));
@@ -518,4 +518,55 @@ fn key_values_do_not_touch_user_settings() {
     let s = Store::open(d.path()).unwrap();
     assert_eq!(s.value("open_pins").unwrap().as_deref(), Some("[2]"));
     assert_eq!(s.settings().unwrap(), Settings::default());
+}
+
+#[test]
+fn clip_notes_search_retention_and_day() {
+    let (_d, mut s) = store();
+    let now = now_ms();
+    let old = now - 100 * 86_400_000;
+    let a = s.record(&text("kubectl rollout restart deploy/api", "iTerm2", old), MB).unwrap().id;
+    let b = s.record(&text("另一筆很久以前", "iTerm2", old), MB).unwrap().id;
+    assert!(s.set_note(a, "  修好 api 卡住的方法  ", old + 1000).unwrap());
+    assert!(!s.set_note(99_999, "沒有這筆", now).unwrap());
+    let v = s.get(a).unwrap().unwrap();
+    assert_eq!(v.note.as_deref(), Some("修好 api 卡住的方法"));
+    assert_eq!(v.note_at, Some(old + 1000));
+    // 搜尋會找到備註裡的字：長字（trigram）與一兩個字
+    assert_eq!(q(&s, "卡住的方法"), vec![v.title.clone()]);
+    assert_eq!(q(&s, "api 修好"), vec![v.title.clone()]);
+    assert_eq!(q(&s, "rollout 方法"), vec![v.title.clone()], "內容與備註各中一個字也算");
+    // 那天的重點片段
+    let day = chrono::DateTime::from_timestamp_millis(old).unwrap().with_timezone(&chrono::Local).date_naive();
+    let noted = s.noted_on(day).unwrap();
+    assert_eq!(noted.iter().map(|c| c.id).collect::<Vec<_>>(), vec![a]);
+    assert!(s.noted_on(day + chrono::Duration::days(1)).unwrap().is_empty());
+    // 寫了備註的不會被保留天數刪掉，複製紀錄也留著
+    assert_eq!(s.purge(90, now).unwrap(), 1);
+    assert!(s.get(b).unwrap().is_none());
+    assert!(s.get(a).unwrap().is_some());
+    let ev: i64 = s.conn().query_row("SELECT COUNT(*) FROM copy_events WHERE clip_id = ?1", [a], |r| r.get(0)).unwrap();
+    assert_eq!(ev, 1);
+    // 清掉備註＝空白
+    assert!(s.set_note(a, "   ", now).unwrap());
+    let v = s.get(a).unwrap().unwrap();
+    assert!(v.note.is_none() && v.note_at.is_none());
+    assert!(q(&s, "卡住的方法").is_empty());
+    assert!(s.noted_on(day).unwrap().is_empty());
+}
+
+#[test]
+fn migrates_v2_database_adds_note_columns() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        let s = Store::open(d.path()).unwrap();
+        s.conn().execute_batch("ALTER TABLE clips DROP COLUMN note; ALTER TABLE clips DROP COLUMN note_at; PRAGMA user_version = 2;").unwrap();
+    }
+    let mut s = Store::open(d.path()).unwrap();
+    let v: i64 = s.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(v, 3);
+    let id = s.record(&text("升級後寫備註", "A", now_ms()), MB).unwrap().id;
+    assert!(s.set_note(id, "可以", now_ms()).unwrap());
+    drop(s);
+    Store::open(d.path()).unwrap();
 }

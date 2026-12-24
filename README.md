@@ -106,6 +106,7 @@ npm run tauri build
 | ⌘O | 打開主視窗 |
 | ⌘K | 動作選單（第二期）：貼上、純文字、只複製、釘選、釘到螢幕、複製圖中文字、標成截圖、在時間軸顯示、刪除 |
 | ⌘T | 把選取的圖片釘到螢幕（第二期） |
+| ⌘E | 在這一筆寫備註：↵ 存、⇧↵ 換行、Esc 取消（第四期） |
 | Space / ⌘Y | 大預覽：搜尋框空白時按 Space，有字時按 ⌘Y（第二期） |
 | Esc | 先清空搜尋，再按一次收起並回到原本的 App |
 
@@ -173,6 +174,12 @@ ollama pull qwen2.5:7b  # 約 4.7 GB；記憶體 16 GB 以上可改 qwen2.5:14b�
 
 送給模型前會再遮蔽一次敏感字串。日報每一點後面的 `[#123]` 是剪貼簿紀錄的編號，主視窗會顯示成可以點的「n 筆」。7B 模型常常漏寫編號，所以「總結的做法」預設「自動」：帶編號的要點不到八成時，改用「先分群再總結」（同一個 App、時間相近的紀錄分成一群，模型引用群編號，再換回原始紀錄的編號）重寫一次，那天會多花一次模型時間。設定頁可以固定用其中一種。
 
+### 在日報上做筆記（第四期）
+
+- 面板選一筆按 **⌘E** 寫備註（時間軸每一筆也有「備註」按鈕）。有備註的紀錄搜得到備註裡的字、不會被保留天數刪掉，會自動列進當天日報的「重點片段（我加了備註的）」，晚上總結時也會一起送給模型。
+- 日報頁的 **「我的筆記」** 直接打字，停手 1 秒自動存進日報檔；還沒產生總結也能先寫。模型總結那一段按「編輯」可以改。
+- **重新產生**只換模型那一段，我的筆記不會被動到；模型那一段你改過的話會先問。日報檔在 Obsidian 打開也能改，標記（`<!-- pastes:… -->`）看不到、別刪掉。
+
 設定頁「記錄但不寫進日報的 App」裡的 App（例如私人聊天）照常記錄、搜得到，但不會送給模型。
 
 ### 也可以單獨跑腳本
@@ -182,6 +189,7 @@ ollama pull qwen2.5:7b  # 約 4.7 GB；記憶體 16 GB 以上可改 qwen2.5:14b�
 ```sh
 python3 scripts/pastes_daily.py --dry-run              # 看要送給模型的內容（已遮蔽）
 python3 scripts/pastes_daily.py --date 2026-12-22      # 產生某一天
+python3 scripts/pastes_daily.py --date 2026-12-22 --overwrite-edits  # 那天的模型總結改過也照樣換新（我的筆記不動）
 python3 scripts/pastes_daily.py --source maccy         # 還是可以讀 Maccy 的資料庫
 python3 scripts/pastes_daily.py --provider openai --base-url http://127.0.0.1:8099/v1 --model qwen3.8-flash-next --test-connection
 PASTES_LLM_API_KEY=… python3 scripts/pastes_daily.py --provider anthropic --model claude-haiku-5-5 --allow-cloud
@@ -357,7 +365,7 @@ cargo run --release -p pastes-core --bin pastes-cli -- bench 100000
 - 只支援 macOS。Linux 版能編譯、能跑（開發測試用），但沒有自動貼上；Windows 沒測過。跨平台在第五期。
 - CI 的 Intel 機器上，⇧⌘V、↓、↵ 要約 1.5 到 2 秒才貼上（Apple Silicon 正常），原因還在查，見 [docs/stability.md](docs/stability.md)。
 - 模擬 ⌘V 用的是實體按鍵位置，Dvorak 等鍵盤配置可能貼不上（會變成別的鍵）。
-- 圖片文字辨識只用在搜尋與預覽，還不會寫進日報（第四期）。原圖超過大小上限、只留縮圖的圖片不辨識。
+- 圖片文字辨識只用在搜尋與預覽，還不會寫進日報（第四期第二批）。原圖超過大小上限、只留縮圖的圖片不辨識。
 - 截圖的自動判斷靠「系統截圖程式正在執行」這個線索，可能判斷錯，可以 ⌘K 手動改。
 - 釘圖每張是一個網頁視窗，比原生的截圖工具多吃記憶體（一張約 36 MB）。
 - 框選截圖用系統的 `screencapture` 指令先拍下每個螢幕再框，按下快捷鍵到出現框選層約 0.3～0.5 秒；拍的是當下的畫面，影片或動畫不會停在你按的那一瞬間之後。

@@ -13,7 +13,8 @@ export type Action =
   | { type: "openMain" }
   | { type: "preview" }
   | { type: "menu" }
-  | { type: "pinScreen" };
+  | { type: "pinScreen" }
+  | { type: "note" };
 
 export interface KeyLike {
   key: string;
@@ -58,6 +59,7 @@ export function keyToAction(e: KeyLike, queryEmpty = false): Action | null {
   if (cmd && e.key.toLowerCase() === "k") return { type: "menu" };
   if (cmd && e.key.toLowerCase() === "t") return { type: "pinScreen" };
   if (cmd && e.key.toLowerCase() === "y") return { type: "preview" };
+  if (cmd && e.key.toLowerCase() === "e") return { type: "note" };
   if (e.key === " " && queryEmpty && !cmd && !e.altKey && !e.shiftKey) return { type: "preview" };
   return null;
 }

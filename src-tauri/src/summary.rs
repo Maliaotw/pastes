@@ -73,7 +73,8 @@ fn emit(app: &AppHandle, date: &str, status: &str, message: Option<String>) {
 }
 
 /// 在背景執行一次總結。同一天已經在跑就不重複。
-pub fn run(app: AppHandle, date: String) -> Result<(), String> {
+/// overwrite：日報的模型總結被手動改過時也照樣換新（「我的筆記」不受影響）。
+pub fn run(app: AppHandle, date: String, overwrite: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
         let mut rt = state.rt();
@@ -99,6 +100,7 @@ pub fn run(app: AppHandle, date: String) -> Result<(), String> {
             None => llm_command(&settings, &script)
                 .args(["--source", "pastes", "--status-json", "--date", &date])
                 .args(["--strategy", &settings.summary_strategy])
+                .args(overwrite.then_some("--overwrite-edits"))
                 .arg("--db")
                 .arg(&db)
                 .arg("--out-dir")
@@ -134,7 +136,10 @@ pub fn run(app: AppHandle, date: String) -> Result<(), String> {
                 }
             }
         };
-        let _ = state.store().put_summary(&row);
+        // 模型總結被手改過、沒有覆蓋：日報沒變，不改掉上次產生的紀錄
+        if row.status != "edited" {
+            let _ = state.store().put_summary(&row);
+        }
         state.rt().summary_running.remove(&date);
         emit(&app2, &date, &row.status, row.message.clone());
     });
@@ -259,7 +264,7 @@ fn tick(app: &AppHandle, startup: bool) -> anyhow::Result<()> {
         if state.rt().summary_attempted.contains(&key) {
             continue;
         }
-        let _ = run(app.clone(), key);
+        let _ = run(app.clone(), key, false);
     }
     Ok(())
 }

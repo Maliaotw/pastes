@@ -333,19 +333,103 @@ pub struct SummaryInfo {
     pub auto: bool,
     pub time: String,
     pub model: String,
+    /// 日報檔的各區塊（第四期）；沒有檔案時是 None
+    pub note: Option<DayNoteView>,
+}
+
+use pastes_core::daynote::{self, DayNoteView};
+
+/// 這天日報檔的位置：產生過就用當時記下的路徑，否則用設定的資料夾。
+fn day_path(store: &pastes_core::Store, settings: &Settings, date: &str) -> Res<std::path::PathBuf> {
+    let row = store.summary(date).map_err(err)?;
+    Ok(row.and_then(|r| r.path).map(std::path::PathBuf::from).unwrap_or_else(|| summary::markdown_path(settings, date)))
+}
+
+fn parse_day(date: &str) -> Res<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{date}"))
+}
+
+/// 依這天有備註的紀錄重列日報的「重點片段」。沒有日報檔、也沒有重點片段時不建立檔案。
+fn refresh_marked(store: &pastes_core::Store, settings: &Settings, day: chrono::NaiveDate) -> Res<()> {
+    let date = day.format("%Y-%m-%d").to_string();
+    let lines: Vec<String> = store
+        .noted_on(day)
+        .map_err(err)?
+        .iter()
+        .map(|c| daynote::marked_line(c.id, c.kind.as_str(), &c.title, c.shot, c.note.as_deref().unwrap_or("")))
+        .collect();
+    let path = day_path(store, settings, &date)?;
+    if lines.is_empty() && !path.exists() {
+        return Ok(());
+    }
+    daynote::update_file(&path, &date, |d| d.marked = lines.join("\n")).map_err(err)?;
+    Ok(())
+}
+
+/// 寫或改一筆的備註（空白＝刪掉），並更新相關日子日報裡的「重點片段」。
+#[tauri::command]
+pub fn clip_set_note(app: AppHandle, state: State<AppState>, id: i64, note: String) -> Res<()> {
+    let store = state.store();
+    if !store.set_note(id, &note, pastes_core::store::now_ms()).map_err(err)? {
+        return Err("這筆紀錄已經不在了".into());
+    }
+    let settings = store.settings().map_err(err)?;
+    let mut days = store.clip_days(id).map_err(err)?;
+    days.push(chrono::Local::now().date_naive());
+    days.sort();
+    days.dedup();
+    for d in days {
+        if let Err(e) = refresh_marked(&store, &settings, d) {
+            eprintln!("[pastes] 更新 {d} 的重點片段失敗：{e}");
+        }
+    }
+    drop(store);
+    changed(&app, id);
+    let _ = app.emit("daynote-changed", ());
+    Ok(())
+}
+
+/// 存「我的筆記」。還沒有日報檔也可以寫，會建立檔案。
+#[tauri::command]
+pub fn daynote_save_notes(state: State<AppState>, date: String, notes: String) -> Res<DayNoteView> {
+    parse_day(&date)?;
+    let store = state.store();
+    let settings = store.settings().map_err(err)?;
+    let path = day_path(&store, &settings, &date)?;
+    let d = daynote::update_file(&path, &date, |d| d.notes = notes.trim_end().to_string()).map_err(err)?;
+    Ok(DayNoteView::from(&d))
+}
+
+/// 使用者改了模型總結那一段。
+#[tauri::command]
+pub fn daynote_save_model(state: State<AppState>, date: String, model: String) -> Res<DayNoteView> {
+    parse_day(&date)?;
+    if state.rt().summary_running.contains(&date) {
+        return Err("這天的總結正在產生，等它跑完再改".into());
+    }
+    let store = state.store();
+    let settings = store.settings().map_err(err)?;
+    let path = day_path(&store, &settings, &date)?;
+    if !path.exists() {
+        return Err("這天還沒有日報".into());
+    }
+    let d = daynote::update_file(&path, &date, |d| d.set_model_by_user(&model)).map_err(err)?;
+    Ok(DayNoteView::from(&d))
 }
 
 #[tauri::command]
 pub fn summary_get(state: State<AppState>, date: String) -> Res<SummaryInfo> {
-    let day = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| format!("日期格式不對：{date}"))?;
+    let day = parse_day(&date)?;
     let store = state.store();
     let settings = store.settings().map_err(err)?;
     let row = store.summary(&date).map_err(err)?;
-    let path = row.as_ref().and_then(|r| r.path.clone()).map(std::path::PathBuf::from).unwrap_or_else(|| summary::markdown_path(&settings, &date));
-    let markdown = std::fs::read_to_string(&path).ok();
+    let path = day_path(&store, &settings, &date)?;
+    let note = daynote::read_file(&path);
     let info = SummaryInfo {
         date: date.clone(),
-        markdown,
+        // 給畫面顯示與複製的是沒有標記的版本；只有筆記、還沒有模型總結時是 None
+        markdown: note.as_ref().filter(|n| n.model.is_some()).map(|n| n.plain()),
+        note: note.as_ref().map(DayNoteView::from),
         path: path.display().to_string(),
         row,
         running: state.rt().summary_running.contains(&date),
@@ -389,8 +473,8 @@ pub fn llm_is_local(provider: String, base_url: String) -> Res<bool> {
 }
 
 #[tauri::command]
-pub fn summary_run(app: AppHandle, date: String) -> Res<()> {
-    summary::run(app, date)
+pub fn summary_run(app: AppHandle, date: String, overwrite: Option<bool>) -> Res<()> {
+    summary::run(app, date, overwrite.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -499,7 +583,8 @@ pub fn reorder_pins(app: AppHandle, state: State<AppState>, group: Option<i64>, 
 fn read_headline(path: Option<&str>, settings: &Settings, date: &str) -> Option<String> {
     let p = path.map(std::path::PathBuf::from).unwrap_or_else(|| summary::markdown_path(settings, date));
     let md = std::fs::read_to_string(p).ok()?;
-    summary_headline(&md, 60)
+    // 只看模型總結那一段；我的筆記不算總結
+    summary_headline(&daynote::DayNote::parse(&md).model?, 60)
 }
 
 /// 有紀錄的日子；before 是 YYYY-MM-DD（不含），翻頁用。

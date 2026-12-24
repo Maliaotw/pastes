@@ -1,0 +1,96 @@
+[
+ {
+  "name": "雜湊（兩邊實作要一樣）",
+  "hash_of": "中文 abc\n",
+  "hash": "6cde7663ad27b831",
+  "input": "",
+  "model": null,
+  "notes": "",
+  "marked": "",
+  "extra": "",
+  "legacy": false,
+  "edited": false
+ },
+ {
+  "name": "雜湊：前後空白不算",
+  "hash_of": "  x  ",
+  "hash": "af63f54c86021707",
+  "input": "",
+  "model": null,
+  "notes": "",
+  "marked": "",
+  "extra": "",
+  "legacy": false,
+  "edited": false
+ },
+ {
+  "name": "完整的新格式",
+  "input": "# 2026-12-24 剪貼簿日報\n\n> 12 筆文字。模型：x\n\n<!-- pastes:model hash=bdd8d660f4512038 -->\n## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無\n<!-- /pastes:model -->\n\n## 我的筆記\n<!-- pastes:notes -->\n結論：權限問題\n- 明天找 PM `code`\n<!-- /pastes:notes -->\n\n## 重點片段（我加了備註的）\n<!-- pastes:marked -->\n- `kubectl get pods` — 看狀態 [#3]\n<!-- /pastes:marked -->\n",
+  "model": "## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無",
+  "notes": "結論：權限問題\n- 明天找 PM `code`",
+  "marked": "- `kubectl get pods` — 看狀態 [#3]",
+  "extra": "",
+  "legacy": false,
+  "edited": false
+ },
+ {
+  "name": "模型區被改過",
+  "input": "# 2026-12-24 剪貼簿日報\n\n> 12 筆文字。模型：x\n\n<!-- pastes:model hash=bdd8d660f4512038 -->\n## 今天做了什麼\n1. 重啟 web（我改的） [#1]\n\n## 待辦或未完成\n無\n<!-- /pastes:model -->\n\n## 我的筆記\n<!-- pastes:notes -->\n結論：權限問題\n- 明天找 PM `code`\n<!-- /pastes:notes -->\n\n## 重點片段（我加了備註的）\n<!-- pastes:marked -->\n- `kubectl get pods` — 看狀態 [#3]\n<!-- /pastes:marked -->\n",
+  "model": "## 今天做了什麼\n1. 重啟 web（我改的） [#1]\n\n## 待辦或未完成\n無",
+  "notes": "結論：權限問題\n- 明天找 PM `code`",
+  "marked": "- `kubectl get pods` — 看狀態 [#3]",
+  "extra": "",
+  "legacy": false,
+  "edited": true
+ },
+ {
+  "name": "舊格式（沒有標記）",
+  "input": "# 2026-12-24 剪貼簿日報\n\n> 12 筆文字。模型：x\n\n## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無\n",
+  "model": "## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無",
+  "notes": "",
+  "marked": "",
+  "extra": "",
+  "legacy": true,
+  "edited": false
+ },
+ {
+  "name": "還沒產生，只有筆記",
+  "input": "# 2026-12-24 剪貼簿日報\n\n> 還沒產生總結。\n\n## 我的筆記\n<!-- pastes:notes -->\n先記一筆\n<!-- /pastes:notes -->\n",
+  "model": null,
+  "notes": "先記一筆",
+  "marked": "",
+  "extra": "",
+  "legacy": false,
+  "edited": false
+ },
+ {
+  "name": "標記外自己加的段落要保留",
+  "input": "# 2026-12-24 剪貼簿日報\n\n> 12 筆文字。模型：x\n\n<!-- pastes:model hash=bdd8d660f4512038 -->\n## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無\n<!-- /pastes:model -->\n\n## 我的筆記\n<!-- pastes:notes -->\n結論：權限問題\n- 明天找 PM `code`\n<!-- /pastes:notes -->\n\n## 重點片段（我加了備註的）\n<!-- pastes:marked -->\n- `kubectl get pods` — 看狀態 [#3]\n<!-- /pastes:marked -->\n\n## 會議\nObsidian 裡加的\n",
+  "model": "## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無",
+  "notes": "結論：權限問題\n- 明天找 PM `code`",
+  "marked": "- `kubectl get pods` — 看狀態 [#3]",
+  "extra": "## 會議\nObsidian 裡加的",
+  "legacy": false,
+  "edited": false
+ },
+ {
+  "name": "Windows 換行",
+  "input": "# 2026-12-24 剪貼簿日報\r\n\r\n> 12 筆文字。模型：x\r\n\r\n<!-- pastes:model hash=bdd8d660f4512038 -->\r\n## 今天做了什麼\r\n1. 重啟 web [#1]\r\n\r\n## 待辦或未完成\r\n無\r\n<!-- /pastes:model -->\r\n\r\n## 我的筆記\r\n<!-- pastes:notes -->\r\n結論：權限問題\r\n- 明天找 PM `code`\r\n<!-- /pastes:notes -->\r\n\r\n## 重點片段（我加了備註的）\r\n<!-- pastes:marked -->\r\n- `kubectl get pods` — 看狀態 [#3]\r\n<!-- /pastes:marked -->\r\n",
+  "model": "## 今天做了什麼\n1. 重啟 web [#1]\n\n## 待辦或未完成\n無",
+  "notes": "結論：權限問題\n- 明天找 PM `code`",
+  "marked": "- `kubectl get pods` — 看狀態 [#3]",
+  "extra": "",
+  "legacy": false,
+  "edited": false
+ },
+ {
+  "name": "空檔案",
+  "input": "",
+  "model": null,
+  "notes": "",
+  "marked": "",
+  "extra": "",
+  "legacy": true,
+  "edited": false
+ }
+]

@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 pub const TITLE_CHARS: usize = 60;
 pub const BODY_CHARS: usize = 20_000;
 pub const THUMB_PX: u32 = 256;
@@ -50,6 +50,9 @@ const CLIPS_COLUMNS: &str = r#"
     ocr_masked    TEXT,
     ocr_status    TEXT,
     pin_group     INTEGER,
+    -- 第四期：使用者寫在這一筆上的備註、最後一次改備註的時間
+    note          TEXT,
+    note_at       INTEGER,
     UNIQUE(kind, hash)
 "#;
 
@@ -116,6 +119,9 @@ const V2_COLUMNS: &[(&str, &str)] = &[
     ("pin_group", "INTEGER"),
 ];
 
+/// 版本 3（第四期）加的欄位。
+const V3_COLUMNS: &[(&str, &str)] = &[("note", "TEXT"), ("note_at", "INTEGER")];
+
 /// 建立或升級 clips 表。在 open 的寫入交易裡執行，兩個程序同時打開也只會升級一次。
 fn migrate(conn: &Connection) -> Result<()> {
     let existing: Option<String> =
@@ -155,6 +161,17 @@ fn migrate(conn: &Connection) -> Result<()> {
             conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('clips', ?1)", [top])?;
         }
         Some(_) => {}
+    }
+    // 版本 3：只加欄位，不用重建表
+    let have: Vec<String> = {
+        let mut st = conn.prepare("PRAGMA table_info(clips)")?;
+        let v = st.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+        v
+    };
+    for (name, def) in V3_COLUMNS {
+        if !have.iter().any(|h| h == name) {
+            conn.execute_batch(&format!("ALTER TABLE clips ADD COLUMN {name} {def}"))?;
+        }
     }
     conn.execute_batch(CLIPS_INDEXES)?;
     Ok(())
@@ -363,6 +380,49 @@ impl Store {
             [key, value],
         )?;
         Ok(())
+    }
+
+    // ---------- 備註（第四期） ----------
+
+    /// 寫或改這一筆的備註；空白＝刪掉備註。回傳有沒有這筆。
+    pub fn set_note(&self, id: i64, note: &str, at: i64) -> Result<bool> {
+        let note = note.trim();
+        let n = if note.is_empty() {
+            self.conn.execute("UPDATE clips SET note = NULL, note_at = NULL WHERE id = ?1", [id])?
+        } else {
+            self.conn.execute("UPDATE clips SET note = ?2, note_at = ?3 WHERE id = ?1", params![id, note, at])?
+        };
+        Ok(n == 1)
+    }
+
+    /// 這一筆複製過的日子（本地時間），由舊到新。
+    pub fn clip_days(&self, id: i64) -> Result<Vec<chrono::NaiveDate>> {
+        let mut st = self.conn.prepare("SELECT at FROM copy_events WHERE clip_id = ?1 ORDER BY at")?;
+        let ats = st.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut days: Vec<chrono::NaiveDate> = ats
+            .into_iter()
+            .filter_map(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.with_timezone(&chrono::Local).date_naive())
+            .collect();
+        days.dedup();
+        Ok(days)
+    }
+
+    /// 某一天的重點片段：有備註，而且備註是那天寫的或那天複製過。依寫備註的時間排序。
+    pub fn noted_on(&self, day: chrono::NaiveDate) -> Result<Vec<ClipView>> {
+        let (s, e) = local_day_range(day);
+        let sql = format!(
+            "SELECT {} FROM {} WHERE c.note IS NOT NULL AND ((c.note_at >= ?1 AND c.note_at < ?2) \
+             OR c.id IN (SELECT clip_id FROM copy_events WHERE at >= ?1 AND at < ?2)) ORDER BY c.note_at, c.id",
+            Self::COLS,
+            Self::FROM
+        );
+        let slots = self.pin_slots()?;
+        let mut st = self.conn.prepare(&sql)?;
+        let mut v = st.query_map([s, e], |r| self.view_from_row(r, &slots))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        self.attach_blobs(&mut v)?;
+        Ok(v)
     }
 
     // ---------- 寫入 ----------
@@ -590,22 +650,22 @@ impl Store {
         self.delete_where("c.pinned = 0 AND c.last_seen >= ?1", &[&cutoff])
     }
 
-    /// 刪除超過保留天數的紀錄；釘選的與匯入的舊資料不刪。回傳刪除筆數。
+    /// 刪除超過保留天數的紀錄；釘選的、匯入的舊資料、寫了備註的都不刪。回傳刪除筆數。
     pub fn purge(&mut self, retention_days: u32, now: i64) -> Result<usize> {
         if retention_days == 0 {
             return Ok(0);
         }
         let cutoff = now - retention_days as i64 * 86_400_000;
-        let n = self.delete_where("c.pinned = 0 AND c.keep = 0 AND c.last_seen < ?1", &[&cutoff])?;
+        let n = self.delete_where("c.pinned = 0 AND c.keep = 0 AND c.note IS NULL AND c.last_seen < ?1", &[&cutoff])?;
         // 釘選的和匯入的不受保留天數限制，它們的複製紀錄也留著，時間軸才找得到它們
-        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0 AND pinned = 0)", [cutoff])?;
+        self.conn.execute("DELETE FROM copy_events WHERE at < ?1 AND clip_id IN (SELECT id FROM clips WHERE keep = 0 AND pinned = 0 AND note IS NULL)", [cutoff])?;
         Ok(n)
     }
 
     // ---------- 讀取 ----------
 
     pub(crate) const COLS: &'static str = "c.id, c.kind, c.text, c.masked, c.redact_label, c.source_app, c.source_bundle, c.first_seen, c.last_seen, c.copy_count, c.pinned, c.redacted, \
-                                c.shot, c.ocr, c.ocr_masked, c.ocr_status, c.pin_group, g.name";
+                                c.shot, c.ocr, c.ocr_masked, c.ocr_status, c.pin_group, g.name, c.note, c.note_at";
     /// 所有讀取都從這裡選：LEFT JOIN 分組才拿得到分組名稱與排序。
     pub(crate) const FROM: &'static str = "clips c LEFT JOIN pin_groups g ON g.id = c.pin_group";
     /// 釘選的排序：未分組在最前面，再來依分組排序，同一組內依 pin_sort。⌘1–⌘9 也照這個順序。
@@ -661,6 +721,8 @@ impl Store {
             ocr_status: r.get(15)?,
             pin_group: if pinned { r.get(16)? } else { None },
             pin_group_name: if pinned { r.get(17)? } else { None },
+            note: r.get(18)?,
+            note_at: r.get(19)?,
         })
     }
 
@@ -724,13 +786,16 @@ impl Store {
 
         let long: Vec<&String> = q.terms.iter().filter(|t| t.chars().count() >= 3).collect();
         let short: Vec<&String> = q.terms.iter().filter(|t| t.chars().count() < 3).collect();
-        if !long.is_empty() {
-            sql.push_str(" AND c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)");
-            args.push(Box::new(long.iter().map(|t| fts_phrase(t)).collect::<Vec<_>>().join(" AND ")));
+        // 每個字要出現在內容、來源 App，或使用者寫的備註裡
+        for t in long {
+            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?) OR c.note LIKE ? ESCAPE '\\')");
+            args.push(Box::new(fts_phrase(t)));
+            args.push(Box::new(like_escape(t)));
         }
         for t in short {
             // trigram 索引至少要三個字，一兩個字（常見的中文詞）改用 LIKE 掃描
-            sql.push_str(" AND c.id IN (SELECT rowid FROM clips_fts WHERE body LIKE ? ESCAPE '\\' OR app LIKE ? ESCAPE '\\')");
+            sql.push_str(" AND (c.id IN (SELECT rowid FROM clips_fts WHERE body LIKE ? ESCAPE '\\' OR app LIKE ? ESCAPE '\\') OR c.note LIKE ? ESCAPE '\\')");
+            args.push(Box::new(like_escape(t)));
             args.push(Box::new(like_escape(t)));
             args.push(Box::new(like_escape(t)));
         }

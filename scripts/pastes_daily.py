@@ -131,6 +131,7 @@ class Item:
     images: list[tuple[str, bytes]] = field(default_factory=list)  # (副檔名, 資料)
     files: list[str] = field(default_factory=list)
     note: str | None = None  # 視覺模型對圖片的描述；兩種總結方式都會帶上
+    user_note: str | None = None  # 使用者在 pastes 裡寫在這一筆上的備註（第四期）
 
 
 def columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -243,15 +244,17 @@ def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.date
         fail(f"這不是 pastes 的資料庫（缺少資料表），現有：{sorted(tables)}")
     s_ms = int(start.timestamp() * 1000)
     e_ms = int(end.timestamp() * 1000)
-    shot_col = "c.shot" if "SHOT" in columns(conn, "clips") else "0"
-    q = f"""SELECT c.id, e.at, e.source_app, c.source_app, c.source_bundle, c.kind, c.text, {shot_col}
+    cols = columns(conn, "clips")
+    shot_col = "c.shot" if "SHOT" in cols else "0"
+    note_col = "c.note" if "NOTE" in cols else "NULL"
+    q = f"""SELECT c.id, e.at, e.source_app, c.source_app, c.source_bundle, c.kind, c.text, {shot_col}, {note_col}
            FROM copy_events e JOIN clips c ON c.id = e.clip_id
            WHERE e.at >= ? AND e.at < ?
            ORDER BY e.at, e.id"""
     days: dict[int, dict] = {}
-    for cid, at, ev_app, clip_app, bundle, kind, text, shot in conn.execute(q, (s_ms, e_ms)):
+    for cid, at, ev_app, clip_app, bundle, kind, text, shot, note in conn.execute(q, (s_ms, e_ms)):
         d = days.setdefault(cid, {"at": at, "apps": [], "clip_app": clip_app, "bundle": bundle,
-                                  "kind": kind, "text": text, "shot": shot})
+                                  "kind": kind, "text": text, "shot": shot, "note": note})
         if ev_app and ev_app not in d["apps"]:
             d["apps"].append(ev_app)
     items: list[Item] = []
@@ -270,7 +273,7 @@ def load_items_pastes(conn: sqlite3.Connection, start: dt.datetime, end: dt.date
             app = "從 pastes 歷史貼上"
         else:
             app = d["clip_app"] or d["bundle"] or ""
-        it = Item(pk=cid, when=when, app=app, title="", shot=bool(d["shot"]))
+        it = Item(pk=cid, when=when, app=app, title="", shot=bool(d["shot"]), user_note=d["note"] or None)
         kind, text = d["kind"], d["text"]
         if kind == "file":
             it.files = [line for line in (text or "").splitlines() if line]
@@ -336,6 +339,10 @@ def item_lines(it: Item, head: str, max_chars_per_item: int) -> tuple[list[str],
         out.append(line)
     for f in it.files:
         out.append(f"{head} 檔案：{Path(f.replace('file://', '')).name}")
+    if it.user_note:
+        note, n = redact(it.user_note.strip())
+        redacted += n
+        out.append(f"{head} 使用者備註：{note}")
     # 文字本身有換行時，一筆會占好幾行
     return "\n".join(out).splitlines(), redacted
 
@@ -368,11 +375,137 @@ SYSTEM_PROMPT = """你是使用者的工作日誌助理。下面是使用者今�
 （值得留下的指令、網址、筆記，最多 5 個）
 ## 待辦或未完成
 （從內容推測的未完成事項，沒有就寫「無」）
-不要捏造剪貼簿裡沒有的事；推測的內容標【推測】。"""
+不要捏造剪貼簿裡沒有的事；推測的內容標【推測】。
+帶「使用者備註」的是使用者自己標為重要的內容，備註說明了它的用途，請優先寫進總結。
+最後如果附了「使用者今天自己寫的筆記」，那是使用者親手寫的，比剪貼簿更可靠：用它來歸納主題、
+判斷哪些事做完了，但不要逐字抄進總結（筆記會另外原樣放在日報裡）。
+筆記沒有編號：只有剪貼簿裡真的有相關內容時才附那幾筆的編號，不要把筆記的內容掛到不相干的編號上；
+剪貼簿完全沒有、只在筆記裡的事，寫進「待辦或未完成」或略過。"""
 
 CITE_RULE = """
 每一筆剪貼簿內容前面有編號，例如 [#1842]。「今天做了什麼」與「重要片段」的每一點最後，
 請附上它根據的編號，原樣寫出，例如：查訂單狀態並匯出報表 [#1842][#1850]。不要自己編號碼。"""
+
+
+# ---------- 日報檔的區塊（第四期）：規則與 crates/pastes-core/src/daynote.rs 相同 ----------
+
+NOTES_HEADING = "## 我的筆記"
+MARKED_HEADING = "## 重點片段（我加了備註的）"
+BLOCK_RE = re.compile(r"<!-- pastes:(model|notes|marked)(?: hash=([0-9a-f]+))? -->\n?(.*?)\n?<!-- /pastes:(?:model|notes|marked) -->", re.S)
+
+
+def fnv_hex(text: str) -> str:
+    """FNV-1a 64 位元，十六進位。只用來判斷模型區有沒有被改過。"""
+    h = 0xcbf29ce484222325
+    for b in text.strip().encode("utf-8"):
+        h ^= b
+        h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
+@dataclass
+class DayNote:
+    header: str = ""
+    model: str | None = None
+    model_hash: str | None = None
+    notes: str = ""
+    marked: str = ""
+    extra: str = ""
+    legacy: bool = False
+
+    @classmethod
+    def parse(cls, text: str) -> "DayNote":
+        text = text.replace("\r\n", "\n")
+        d = cls()
+        first_start = None
+        rest, last = "", 0
+        for m in BLOCK_RE.finditer(text):
+            if first_start is None:
+                first_start = m.start()
+            if m.start() > last:
+                rest += text[last:m.start()]
+            rest += "\n"
+            last = m.end()
+            body = (m.group(3) or "").strip("\n")
+            if m.group(1) == "model":
+                d.model, d.model_hash = body, m.group(2)
+            elif m.group(1) == "notes":
+                d.notes = body
+            else:
+                d.marked = body
+        if first_start is None:
+            # 舊格式：開頭的標題與 > 說明是檔頭，從第一個 ## 起都是模型寫的
+            d.legacy = True
+            lines = text.split("\n")
+            cut = next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))
+            d.header = "\n".join(lines[:cut]).strip()
+            body = "\n".join(lines[cut:]).strip()
+            d.model = body or None
+            return d
+        rest += text[last:]
+        d.header = text[:first_start].strip()
+        d.extra = "\n".join(l for l in rest[first_start:].split("\n")
+                            if l.strip() not in (NOTES_HEADING, MARKED_HEADING)).strip()
+        return d
+
+    def model_edited(self) -> bool:
+        return self.model is not None and self.model_hash is not None and fnv_hex(self.model) != self.model_hash
+
+    def set_model_generated(self, text: str) -> None:
+        self.model = text.strip()
+        self.model_hash = fnv_hex(text)
+        self.legacy = False
+
+    def render(self) -> str:
+        out = self.header.strip() + "\n\n"
+        if self.model is not None:
+            h = self.model_hash or fnv_hex(self.model)
+            out += f"<!-- pastes:model hash={h} -->\n{self.model.strip()}\n<!-- /pastes:model -->\n\n"
+        if self.notes.strip():
+            out += f"{NOTES_HEADING}\n<!-- pastes:notes -->\n{self.notes.strip()}\n<!-- /pastes:notes -->\n\n"
+        if self.marked.strip():
+            out += f"{MARKED_HEADING}\n<!-- pastes:marked -->\n{self.marked.strip()}\n<!-- /pastes:marked -->\n\n"
+        if self.extra.strip():
+            out += self.extra.strip() + "\n"
+        return out.rstrip() + "\n"
+
+
+def title_of(text: str, limit: int = 60) -> str:
+    line = next((l.strip() for l in text.splitlines() if l.strip()), "")
+    return line[:limit] + ("…" if len(line) > limit else "")
+
+
+def marked_line(cid: int, kind: str, title: str, shot: bool, note: str) -> str:
+    if kind == "image":
+        what = "［截圖］" if shot else "［圖片］"
+    else:
+        first = (title.split("\n") or [""])[0][:80]
+        what = "`" + first.replace("`", "'") + "`"
+    return f"- {what} — {' '.join(note.split())} [#{cid}]"
+
+
+def load_marked(conn: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -> str:
+    """當天的重點片段：寫了備註，而且備註是那天寫的或那天複製過（和 App 的 Store::noted_on 相同）。"""
+    cols = columns(conn, "clips")
+    if "NOTE" not in cols:
+        return ""
+    s_ms, e_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+    shot_col = "c.shot" if "SHOT" in cols else "0"
+    rows = conn.execute(
+        f"""SELECT c.id, c.kind, COALESCE(c.masked, c.text), {shot_col}, c.note FROM clips c
+            WHERE c.note IS NOT NULL AND ((c.note_at >= ?1 AND c.note_at < ?2)
+              OR c.id IN (SELECT clip_id FROM copy_events WHERE at >= ?1 AND at < ?2))
+            ORDER BY c.note_at, c.id""", (s_ms, e_ms)).fetchall()
+    out = []
+    for cid, kind, text, shot, note in rows:
+        if kind == "file":
+            title = "、".join(l.rsplit("/", 1)[-1] for l in (text or "").splitlines() if l)
+        elif kind == "image":
+            title = ""
+        else:
+            title = title_of(text or "")
+        out.append(marked_line(cid, kind, title, bool(shot), note))
+    return "\n".join(out)
 
 
 STATUS_JSON = False
@@ -629,10 +762,11 @@ def expand_clusters(md: str, clusters: list[Cluster], per_cluster: int = 5) -> s
     return CLUSTER_REF_RE.sub(sub, md)
 
 
-def summarize_clustered(items: list[Item], model: str, chunk_chars: int, max_chars_per_item: int) -> str:
+def summarize_clustered(items: list[Item], model: str, chunk_chars: int, max_chars_per_item: int,
+                        extra: list[Record] | None = None) -> str:
     clusters = make_clusters(items)
     system = SYSTEM_PROMPT + CLUSTER_RULE
-    parts = chunks(build_cluster_records(clusters, max_chars_per_item), chunk_chars)
+    parts = chunks(build_cluster_records(clusters, max_chars_per_item) + (extra or []), chunk_chars)
     if len(parts) == 1:
         out = llm_chat(model, parts[0], system)
     else:
@@ -696,6 +830,8 @@ def main() -> None:
     ap.add_argument("--no-archive", action="store_true", help="不封存")
     ap.add_argument("--dry-run", action="store_true", help="只印出要送給模型的內容")
     ap.add_argument("--status-json", action="store_true", help="最後印一行 JSON 結果（給 pastes App 用）")
+    ap.add_argument("--overwrite-edits", action="store_true",
+                    help="日報的模型總結被手動改過時也照樣重新產生（「我的筆記」永遠不會被蓋掉）")
     ap.add_argument("--strategy", choices=["auto", "direct", "cluster"], default=os.environ.get("PASTES_DAILY_STRATEGY", "auto"),
                     help="auto：先直接總結，帶來源編號的要點不到八成時改用分群；direct：只直接總結；cluster：先分群再總結（只用於 pastes 來源）")
     args = ap.parse_args()
@@ -731,13 +867,25 @@ def main() -> None:
     start = dt.datetime.combine(day, dt.time.min, tzinfo=tz)
     end = start + dt.timedelta(days=1)
 
+    # 已有的日報：使用者的筆記與標記外的內容要留著；模型區被手改過就先停下來問
+    out = args.out_dir / f"{day.isoformat()}.md"
+    existing = DayNote.parse(out.read_text(encoding="utf-8")) if out.exists() else DayNote()
+    if existing.model_edited() and not args.overwrite_edits and not args.dry_run:
+        msg = "日報的模型總結被手動改過，沒有重新產生（要蓋掉請加 --overwrite-edits；「我的筆記」不會被動到）"
+        print(msg, file=sys.stderr)
+        if STATUS_JSON:
+            print(json.dumps({"status": "edited", "path": str(out), "message": msg, "model": args.model}, ensure_ascii=False))
+        return
+
     cite = args.source == "pastes"
     hidden = 0
+    marked = existing.marked
     if args.source == "pastes":
         conn = open_pastes_db(args.db or PASTES_DB)
         no_summary = [str(x) for x in pastes_settings(conn).get("no_summary_apps", []) if str(x).strip()]
         loaded, hidden = load_items_pastes(conn, start, end, no_summary)
         items = [it for it in loaded if not skipped(it)]
+        marked = load_marked(conn, start, end)
     else:
         conn = open_db(args.db or MACCY_DB)
         items = [it for it in load_items(conn, start, end) if not skipped(it)]
@@ -755,6 +903,12 @@ def main() -> None:
     if args.vision_model and n_img and not args.dry_run:
         describe_images(items, args.vision_model, args.max_images)
     records, redacted = build_records(items, args.max_chars_per_item, cite=cite)
+    day_notes: list[Record] = []
+    if existing.notes.strip():
+        body, n = redact(existing.notes.strip())
+        redacted += n
+        day_notes = [Record(["使用者今天自己寫的筆記："] + body.splitlines(), "（接上一段）使用者今天自己寫的筆記：")]
+    records += day_notes
     digest = "\n".join(line for r in records for line in r.lines)
 
     if args.dry_run:
@@ -765,10 +919,14 @@ def main() -> None:
 
     strategy_used = None
     valid_ids = {it.pk for it in items}
-    if not items:
+    if not records:
         summary = "這天沒有剪貼簿紀錄。"
+    elif not items:
+        # 只有使用者自己寫的筆記：照筆記整理，沒有來源編號可附
+        summary, strategy_used = summarize(records, args.model, args.chunk_chars, cite=False), "direct"
     elif cite and args.strategy == "cluster":
-        summary, strategy_used = summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item), "cluster"
+        summary, strategy_used = summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item,
+                                                     day_notes), "cluster"
     else:
         summary, strategy_used = summarize(records, args.model, args.chunk_chars, cite=cite), "direct"
         if cite:
@@ -779,16 +937,14 @@ def main() -> None:
             if not total or cited / total < 0.8:
                 print(f"帶來源編號的要點只有 {cited}/{total}，改用先分群再總結", file=sys.stderr)
                 alt, _ = clean_citations(
-                    summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item), valid_ids)
+                    summarize_clustered(items, args.model, args.chunk_chars, args.max_chars_per_item, day_notes), valid_ids)
                 a_cited, a_total = citation_rate(alt)
                 if a_total and a_cited / a_total > (cited / total if total else 0):
                     summary, strategy_used = alt, "cluster"
     if cite and strategy_used == "cluster" and args.strategy == "cluster":
         summary, _ = clean_citations(summary, valid_ids)
-    cited, points = citation_rate(summary) if cite else (0, 0)
+    cited, points = citation_rate(summary) if cite and items else (0, 0)
 
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    out = args.out_dir / f"{day.isoformat()}.md"
     notes = []
     if hidden:
         notes.append(f"{hidden} 筆來自不總結的 App，沒有送給模型")
@@ -798,10 +954,24 @@ def main() -> None:
               f"> {n_text} 筆文字、{n_img} 張圖片，遮蔽敏感字串 {redacted} 處。模型：{model_label}"
               f"{'、' + args.vision_model if args.vision_model else ''}"
               f"{'。' + '；'.join(notes) if notes else ''}\n\n")
-    out.write_text(header + summary + "\n", encoding="utf-8")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    # 模型跑了好幾分鐘，這段時間使用者可能在 App 或 Obsidian 改了筆記：寫回前重讀一次，以檔案當下的內容為準
+    if out.exists():
+        fresh = DayNote.parse(out.read_text(encoding="utf-8"))
+        if fresh.model_edited() and not existing.model_edited() and not args.overwrite_edits:
+            msg = "產生期間日報的模型總結被手動改過，沒有寫回（「我的筆記」不受影響）"
+            print(msg, file=sys.stderr)
+            if STATUS_JSON:
+                print(json.dumps({"status": "edited", "path": str(out), "message": msg, "model": args.model}, ensure_ascii=False))
+            return
+        existing = fresh
+    existing.header = header.strip()
+    existing.set_model_generated(summary)
+    existing.marked = marked
+    out.write_text(existing.render(), encoding="utf-8")
     print(f"已寫入 {out}")
     if STATUS_JSON:
-        print(json.dumps({"status": "ok" if items else "empty", "path": str(out), "clip_count": len(items),
+        print(json.dumps({"status": "ok" if records else "empty", "path": str(out), "clip_count": len(items),
                           "model": args.model, "message": None, "strategy": strategy_used,
                           "cited": cited, "points": points, "hidden": hidden}, ensure_ascii=False))
 

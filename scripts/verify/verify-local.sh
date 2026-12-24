@@ -278,9 +278,10 @@ if [ -n "${PASTES_V1_CLI:-}" ] && [ -x "$PASTES_V1_CLI" ]; then
   "$CLI" --home "$UH" stats >/dev/null 2>>"$LOG"
   v_after=$(sqlite3 "$UH/pastes.sqlite" "pragma user_version"); kept=$(sqlite3 "$UH/pastes.sqlite" "select count(*)||'/'||sum(pinned) from clips")
   found=$("$CLI" --home "$UH" search 報表 2>&1 | tail -1)
-  if [ "$v_before" = 1 ] && [ "$v_after" = 2 ] && [ "$kept" = "3/1" ] && case "$found" in 1\ 筆*) true;; *) false;; esac; then
-    pass P2-upgrade "第一期的資料庫（版本 1）打開後升到版本 2：3 筆與 1 個釘選都在，搜尋正常"
-  else fail P2-upgrade "版本 ${v_before} → ${v_after}，紀錄/釘選 ${kept}，搜尋「報表」${found}"; fi
+  cols=$(sqlite3 "$UH/pastes.sqlite" "select count(*) from pragma_table_info('clips') where name in ('shot','pin_group','note','note_at')")
+  if [ "$v_before" = 1 ] && [ "$v_after" = 3 ] && [ "$cols" = 4 ] && [ "$kept" = "3/1" ] && case "$found" in 1\ 筆*) true;; *) false;; esac; then
+    pass P2-upgrade "第一期的資料庫（版本 1）打開後直接升到版本 3（第二期與第四期的欄位都加上）：3 筆與 1 個釘選都在，搜尋正常"
+  else fail P2-upgrade "版本 ${v_before} → ${v_after}，新欄位 ${cols}/4，紀錄/釘選 ${kept}，搜尋「報表」${found}"; fi
 else
   skip P2-upgrade "沒有給第一期的 pastes-cli（PASTES_V1_CLI），升級沒驗"
 fi
@@ -347,6 +348,51 @@ if [ -z "$FPORT" ]; then fail P3-llm "假的模型服務沒起來"; else
      && ! grep -q "$FKEY" "$md" && ! grep -v '^\[verify\] [0-9]* js ' "$ERR" | grep -q "$FKEY" && [ -n "$sent" ] && ! echo "$sent" | grep -q abc12345; then
     pass P3-llm-summary "日報頁「重新產生」改用 OpenAI 相容服務：日報檔頭寫「fake-model（OpenAI 相容 API）」，思考過程與 API key 沒寫進日報，送出的內容已遮蔽密碼"
   else fail P3-llm-summary "狀態 ${srow:-沒有}，日報 $(head -3 "$md" 2>/dev/null | tr '\n' ' ')"; fi
+
+  # ---------- 第四期：日報即筆記（沿用上面的假服務） ----------
+  # P4-note 面板 ⌘E 寫備註：列表顯示 ✎、搜尋找得到備註裡的字、資料庫有
+  vcmd panel >/dev/null; sleep 0.8
+  NOTE='驗收備註 部署卡住先跑'
+  r=$(vjs panel "$W"' const q=document.getElementById("q"); const k=(el,key,o={})=>el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...o})); const id=(q.getAttribute("aria-activedescendant")||"").slice(4); k(q,"e",{metaKey:true}); for(let i=0;i<50&&!document.getElementById("note-in");i++) await w(20); const ta=document.getElementById("note-in"); if(!ta) return id+"|沒有備註欄|"; ta.value="'"$NOTE"'"; ta.dispatchEvent(new Event("input",{bubbles:true})); k(ta,"Enter"); for(let i=0;i<60&&!document.querySelector(".row.on .rnote");i++) await w(50); const shown=document.querySelector(".row.on .rnote")?.innerText||""; q.value="部署卡住"; q.dispatchEvent(new Event("input",{bubbles:true})); for(let i=0;i<40&&document.querySelectorAll(".row").length>3;i++) await w(50); return id+"|"+shown+"|"+[...document.querySelectorAll(".row")].map(r=>r.id).join(",")' 15)
+  vcmd hide >/dev/null
+  nid=${r%%|*}; rest=${r#*|}; shown=${rest%%|*}; rows=${rest#*|}
+  dbnote=$(sql "select note from clips where id=${nid:-0}")
+  if [ -n "$nid" ] && [ "$dbnote" = "$NOTE" ] && [ "$shown" = "✎ $NOTE" ] && [ "$rows" = "opt-$nid" ]; then
+    pass P4-note "面板 ⌘E 在第一筆寫備註、↵ 存：列表顯示「${shown}」，搜尋「部署卡住」只找到這一筆，資料庫有備註"
+  else fail P4-note "畫面「${r}」，資料庫備註「${dbnote}」"; fi
+  md="$DAILY/$today.md"
+  grep -q "<!-- pastes:marked -->" "$md" && grep -q "— $NOTE \[#$nid\]" "$md" \
+    && pass P4-marked "寫了備註，今天日報檔的「重點片段（我加了備註的）」自動多一行：$(grep -m1 -- "— $NOTE" "$md")" \
+    || fail P4-marked "日報檔沒有這一行：$(grep -A3 '重點片段' "$md" 2>/dev/null | tr '\n' ' ')"
+
+  # P4-daynote 日報頁寫「我的筆記」：停手後自動存進檔案，重開頁面還在
+  DN='驗收筆記：結論是權限問題，明天找 PM'
+  vcmd 'menu summary' >/dev/null; sleep 1
+  r=$(vjs main "$W"' const ta=document.querySelector("textarea.notes"); if(!ta) return "沒有筆記欄"; ta.value="'"$DN"'"; ta.dispatchEvent(new Event("input",{bubbles:true})); for(let i=0;i<60&&!/已儲存/.test(document.querySelector(".save-state")?.innerText||"");i++) await w(100); return document.querySelector(".save-state")?.innerText||""' 15)
+  vjs main 'location.reload(); return 1' >/dev/null; sleep 2
+  r2=$(vjs main "$W"' for(let i=0;i<50&&!document.querySelector("textarea.notes");i++) await w(100); return document.querySelector("textarea.notes")?.value||""' 10)
+  if [ "$r" = 已儲存 ] && grep -q "$DN" "$md" && grep -q '<!-- pastes:notes -->' "$md" && [ "$r2" = "$DN" ]; then
+    pass P4-daynote "日報頁「我的筆記」打字：顯示「已儲存」，日報檔多了「## 我的筆記」區塊，重新載入頁面還在"
+  else fail P4-daynote "畫面「${r}」，重載後「${r2}」，檔案 $(grep -c "$DN" "$md" 2>/dev/null) 處"; fi
+
+  # P4-regen／P4-summary-input 重新產生：我的筆記與重點片段還在、模型區換新；送出的內容有備註與筆記
+  regen_wait() { for _ in $(seq 1 60); do [ "$(wc -l <"$FAKELOG" | tr -d ' ')" -gt "$1" ] && grep -q '假模型寫的重點' "$md" && ! grep -q "$2" "$md" 2>/dev/null && return 0; sleep 0.5; done; return 1; }
+  n0=$(wc -l <"$FAKELOG" | tr -d ' ')
+  vjs main "$W"' btn("重新產生").click(); return 1' >/dev/null
+  regen_wait "$n0" '還沒產生總結'; sleep 1
+  sent=$(tail -n +$((n0 + 1)) "$FAKELOG")
+  if echo "$sent" | grep -q "使用者備註：$NOTE" && echo "$sent" | grep -q '使用者今天自己寫的筆記' && echo "$sent" | grep -q "$DN"; then
+    pass P4-summary-input "重新產生時送給模型的內容包含紀錄備註（使用者備註：${NOTE}）與日報上的「我的筆記」"
+  else fail P4-summary-input "送出的內容沒有備註或筆記（$(echo "$sent" | wc -c | tr -d ' ') 字元）"; fi
+  # 改模型區 → 重新產生會先問；取消不動，確定才蓋掉，筆記與重點片段都還在
+  r=$(vjs main "$W"' btn("編輯").click(); for(let i=0;i<30&&!document.querySelector("textarea.model-edit");i++) await w(50); const ta=document.querySelector("textarea.model-edit"); ta.value=ta.value.replace("假模型寫的重點","假模型寫的重點（驗收改的）"); ta.dispatchEvent(new Event("input",{bubbles:true})); btn("儲存").click(); for(let i=0;i<40&&!/你改過/.test(document.querySelector(".meta")?.innerText||"");i++) await w(50); btn("重新產生").click(); await w(300); const asked=!!document.querySelector(".box.warn"); btn("取消").click(); await w(200); return asked+"|"+/你改過/.test(document.querySelector(".meta")?.innerText||"")' 15)
+  n1=$(wc -l <"$FAKELOG" | tr -d ' '); sleep 1; edited_kept=$(grep -c '驗收改的' "$md")
+  n2=$(wc -l <"$FAKELOG" | tr -d ' ')
+  vjs main "$W"' btn("重新產生").click(); await w(300); btn("蓋掉並重新產生").click(); return 1' >/dev/null
+  regen_wait "$n2" '驗收改的'; sleep 1
+  if [ "$r" = "true|true" ] && [ "$n1" = "$n2" ] && [ "$edited_kept" = 1 ] && ! grep -q '驗收改的' "$md" && grep -q "$DN" "$md" && grep -q "\[#$nid\]" "$md"; then
+    pass P4-regen "日報頁改模型總結並儲存 → 按「重新產生」先跳出確認，取消時不呼叫模型、檔案不動；按「蓋掉並重新產生」才換新，「我的筆記」與「重點片段」都還在"
+  else fail P4-regen "確認／標示「${r}」，取消時呼叫 ${n1}→${n2}，取消後改的內容 ${edited_kept} 處，最後檔案：$(grep -c '驗收改的' "$md") 處改的、筆記 $(grep -c "$DN" "$md")"; fi
 
   # 雲端網址、沒有允許：不送出，畫面標示雲端
   vcmd 'menu settings' >/dev/null; sleep 1; n1=$(wc -l <"$FAKELOG" | tr -d ' ')

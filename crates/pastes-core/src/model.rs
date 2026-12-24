@@ -129,6 +129,9 @@ pub struct ClipView {
     /// 釘選分組；None 表示未分組。
     pub pin_group: Option<i64>,
     pub pin_group_name: Option<String>,
+    /// 使用者寫在這一筆上的備註（第四期）。
+    pub note: Option<String>,
+    pub note_at: Option<i64>,
 }
 
 #[derive(Serialize, Clone, Debug)]

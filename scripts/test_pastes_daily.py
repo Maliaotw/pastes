@@ -167,6 +167,32 @@ class RulesTest(unittest.TestCase):
 
 
 @unittest.skipUnless(find_cli(), "找不到 pastes-cli，請先 cargo build --release -p pastes-core --bin pastes-cli")
+class DayNoteTest(unittest.TestCase):
+    """日報檔的區塊規則；App 端（daynote.rs）跑同一份例子。"""
+
+    def test_shared_cases(self):
+        cases = json.loads((ROOT / "rules/daynote_cases.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 5)
+        for c in cases:
+            with self.subTest(c["name"]):
+                if c.get("hash_of") is not None:
+                    self.assertEqual(pd.fnv_hex(c["hash_of"]), c["hash"])
+                    continue
+                d = pd.DayNote.parse(c["input"])
+                self.assertEqual(d.model, c["model"])
+                self.assertEqual(d.notes, c["notes"])
+                self.assertEqual(d.marked, c["marked"])
+                self.assertEqual(d.extra, c["extra"])
+                self.assertEqual(d.legacy, c["legacy"])
+                self.assertEqual(d.model_edited(), c["edited"])
+                again = pd.DayNote.parse(d.render())
+                self.assertEqual((again.model, again.notes, again.marked, again.extra), (d.model, d.notes, d.marked, d.extra))
+
+    def test_marked_line(self):
+        self.assertEqual(pd.marked_line(3, "code", "kubectl get pods\nmore", False, "看  狀態\n用"), "- `kubectl get pods` — 看 狀態 用 [#3]")
+        self.assertEqual(pd.marked_line(4, "image", "", True, "成功畫面"), "- ［截圖］ — 成功畫面 [#4]")
+
+
 class PastesSourceTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -227,6 +253,59 @@ class PastesSourceTest(unittest.TestCase):
         r = self.run_script("--date", dt.date.today().isoformat(), "--dry-run")
         self.assertIn("[#2]", r.stdout)
         self.assertIn("[已遮蔽]", r.stdout)
+
+    def test_notes_are_kept_and_sent_to_model(self):
+        import datetime as dt
+        import sqlite3
+        today = dt.date.today().isoformat()
+        db = self.home / "pastes.sqlite"
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE clips SET note = '重啟 web 的指令，下次照抄', note_at = last_seen WHERE id = 1")
+        self.out.mkdir(parents=True)
+        day_file = self.out / f"{today}.md"
+        day_file.write_text(f"# {today} 剪貼簿日報\n\n> 還沒產生總結。\n\n## 我的筆記\n<!-- pastes:notes -->\n"
+                            "結論：是權限問題\n- 明天找 PM\n<!-- /pastes:notes -->\n\n## 我在 Obsidian 加的\n不要刪我\n",
+                            encoding="utf-8")
+        r = self.run_script("--date", today)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        prompt = FakeOllama.prompts[0]["messages"][-1]["content"]
+        self.assertIn("使用者備註：重啟 web 的指令", prompt)
+        self.assertIn("使用者今天自己寫的筆記", prompt)
+        self.assertIn("結論：是權限問題", prompt)
+        md = day_file.read_text(encoding="utf-8")
+        d = pd.DayNote.parse(md)
+        self.assertIn("重啟服務", d.model)
+        self.assertEqual(d.notes, "結論：是權限問題\n- 明天找 PM")
+        self.assertEqual(d.marked, "- `kubectl -n demo rollout restart deploy/web` — 重啟 web 的指令，下次照抄 [#1]")
+        self.assertIn("不要刪我", d.extra)
+        self.assertFalse(d.model_edited())
+        # 手改模型區之後，沒有 --overwrite-edits 就不重新產生、檔案不動
+        day_file.write_text(md.replace("重啟服務", "重啟服務（我改的）"), encoding="utf-8")
+        edited = day_file.read_text(encoding="utf-8")
+        FakeOllama.prompts = []
+        r = self.run_script("--date", today)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["status"], "edited")
+        self.assertEqual(FakeOllama.prompts, [])
+        self.assertEqual(day_file.read_text(encoding="utf-8"), edited)
+        r = self.run_script("--date", today, "--overwrite-edits")
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["status"], "ok")
+        d = pd.DayNote.parse(day_file.read_text(encoding="utf-8"))
+        self.assertNotIn("我改的", d.model)
+        self.assertEqual(d.notes, "結論：是權限問題\n- 明天找 PM", "重新產生不動我的筆記")
+        self.assertIn("不要刪我", d.extra)
+
+    def test_legacy_file_is_upgraded(self):
+        import datetime as dt
+        today = dt.date.today().isoformat()
+        self.out.mkdir(parents=True)
+        f = self.out / f"{today}.md"
+        f.write_text(f"# {today} 剪貼簿日報\n\n> 舊的\n\n## 今天做了什麼\n- 舊總結\n", encoding="utf-8")
+        r = self.run_script("--date", today)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        md = f.read_text(encoding="utf-8")
+        self.assertIn("<!-- pastes:model hash=", md)
+        self.assertNotIn("舊總結", md)
 
     def test_ollama_down_reports_error(self):
         import datetime as dt

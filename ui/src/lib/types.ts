@@ -36,6 +36,9 @@ export interface Clip {
   ocr_status: string | null;
   pin_group: number | null;
   pin_group_name: string | null;
+  /** 使用者寫在這一筆上的備註（第四期） */
+  note?: string | null;
+  note_at?: number | null;
 }
 
 export interface PinGroup {
@@ -147,6 +150,21 @@ export interface SummaryInfo {
   auto: boolean;
   time: string;
   model: string;
+  /** 日報檔的各區塊；還沒有檔案時是 null */
+  note: DayNote | null;
+}
+
+/** 日報檔拆成的區塊：模型總結、我的筆記、重點片段（第四期）。 */
+export interface DayNote {
+  header: string;
+  model: string | null;
+  model_edited: boolean;
+  notes: string;
+  marked: string;
+  extra: string;
+  legacy: boolean;
+  /** 複製用、沒有標記的 Markdown */
+  plain: string;
 }
 
 export interface ImportStats {

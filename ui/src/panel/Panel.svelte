@@ -4,7 +4,7 @@
   import { keyToAction, clampIndex, composing, type Action } from "../lib/keymap";
   import { highlight, searchTerms } from "../lib/highlight";
   import { relTime, clockTime, pauseText, bytes } from "../lib/format";
-  import { FILTERS, KIND_INFO, kindLabel, type Clip, type Filter, type PasteMode, type Status } from "../lib/types";
+  import { FILTERS, KIND_INFO, kindLabel, type Clip, type Filter, type PasteMode, type Status, type TidyOption } from "../lib/types";
   import { actionsFor, filterActions, type ActionId } from "../lib/actions";
 
   let query = $state("");
@@ -22,6 +22,8 @@
   let menuOpen = $state(false);
   let menuQuery = $state("");
   let menuSel = $state(0);
+  /** 選單開著的那筆可以用的整理動作；null 是還在問後端 */
+  let tidyOpts: TidyOption[] | null = $state(null);
   let menuInput: HTMLInputElement | undefined = $state();
   let previewOpen = $state(false);
   let ocrRevealed = $state<{ id: number; text: string } | null>(null);
@@ -37,7 +39,7 @@
   const terms = $derived(searchTerms(query));
   const pinnedCount = $derived(clips.filter((c) => c.pinned).length);
   const filtering = $derived(query.trim() !== "" || filter !== "all");
-  const menuItems = $derived(filterActions(actionsFor(current, status?.ocr_enabled ?? true), menuQuery));
+  const menuItems = $derived(filterActions(actionsFor(current, status?.ocr_enabled ?? true, tidyOpts), menuQuery));
 
   /** 第 i 列上方要不要顯示分組標題：釘選依分組分段，接著是「最近」。 */
   function groupHeader(i: number): string | null {
@@ -176,6 +178,7 @@
         break;
       case "menu":
         if (!current) break;
+        loadTidy(current.id);
         menuOpen = true;
         menuQuery = "";
         menuSel = 0;
@@ -244,20 +247,52 @@
     }
   }
 
+  function loadTidy(id: number) {
+    tidyOpts = null;
+    api.tidyOptions(id).then(
+      (r) => {
+        if (current?.id === id) tidyOpts = r;
+      },
+      () => {
+        if (current?.id === id) tidyOpts = [];
+      },
+    );
+  }
+
+  async function pasteTidied(c: Clip, op: string, copy: boolean) {
+    try {
+      const r = await api.pasteTidied(c.id, op, copy ? "copy" : "paste");
+      if (r.pasted) return;
+      if (copy) {
+        say("已複製整理後的內容，面板保持開著");
+        await load(query, filter, true);
+        return;
+      }
+      say(r.message, 1800);
+      setTimeout(() => api.hidePanel(), 1600);
+    } catch (e) {
+      say(String(e));
+    }
+  }
+
   function closeMenu() {
     menuOpen = false;
     input?.focus();
   }
 
-  async function runAction(id: ActionId) {
+  async function runAction(id: ActionId, copy = false) {
     const c = current;
-    const item = actionsFor(c, status?.ocr_enabled ?? true).find((a) => a.id === id);
+    const item = actionsFor(c, status?.ocr_enabled ?? true, tidyOpts).find((a) => a.id === id);
     if (!c || !item) return;
     if (item.disabled) {
       say(item.disabled);
       return;
     }
     closeMenu();
+    if (id.startsWith("tidy:")) {
+      await pasteTidied(c, id.slice(5), copy);
+      return;
+    }
     switch (id) {
       case "paste":
       case "plain":
@@ -312,7 +347,8 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       const it = menuItems[clampIndex(menuSel, n)];
-      if (it) void runAction(it.id);
+      // ⌘↵：整理後只複製
+      if (it) void runAction(it.id, e.metaKey);
     }
   }
 
@@ -610,7 +646,7 @@
         bind:this={menuInput}
         bind:value={menuQuery}
         onkeydown={onMenuKey}
-        placeholder="輸入動作名稱，↵ 執行，Esc 關閉"
+        placeholder="輸入動作名稱，↵ 執行，⌘↵ 整理後只複製，Esc 關閉"
         autocomplete="off"
         spellcheck="false"
         role="combobox"

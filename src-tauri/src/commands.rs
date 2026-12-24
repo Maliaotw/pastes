@@ -60,7 +60,33 @@ pub async fn paste_slot(app: AppHandle, slot: u8, mode: String) -> Res<PasteResu
     }
 }
 
+/// 這筆內容用得上的整理動作（⌘K 選單裡「整理：…」）。
+#[tauri::command]
+pub fn tidy_options(state: State<AppState>, id: i64) -> Res<Vec<pastes_core::tidy::TidyOption>> {
+    let src = state.store().tidy_source(id).map_err(err)?;
+    Ok(match &src {
+        Some((text, html)) => pastes_core::tidy::options(pastes_core::tidy::Source { text: Some(text), html: html.as_deref() }),
+        None => Vec::new(),
+    })
+}
+
+/// 整理後貼上（mode 是 paste 或 copy）。貼出去的是純文字，不另存一筆。
+#[tauri::command]
+pub async fn paste_tidied(app: AppHandle, id: i64, op: String, mode: String) -> Res<PasteResult> {
+    let op = pastes_core::tidy::Op::parse(&op).ok_or("沒有這個整理動作")?;
+    let src = app.state::<AppState>().store().tidy_source(id).map_err(err)?.ok_or("這筆內容不能整理")?;
+    let out = pastes_core::tidy::apply(op, pastes_core::tidy::Source { text: Some(&src.0), html: src.1.as_deref() })?;
+    let payload = pastes_core::ClipPayload { kind: Some(Kind::Text), text: Some(out), ..Default::default() };
+    let mode = if mode == "copy" { "copy" } else { "plain" };
+    paste_payload(&app, id, payload, mode)
+}
+
 pub fn do_paste(app: &AppHandle, id: i64, mode: &str) -> Res<PasteResult> {
+    let payload = app.state::<AppState>().store().payload(id).map_err(err)?;
+    paste_payload(app, id, payload, mode)
+}
+
+fn paste_payload(app: &AppHandle, id: i64, payload: pastes_core::ClipPayload, mode: &str) -> Res<PasteResult> {
     // PASTES_DEBUG_PANEL=1 時記下每一段的時間（CI 的 Intel Mac 上 ↵ 到貼上慢了約 2 秒，要知道慢在哪）
     let t0 = std::time::Instant::now();
     let debug = std::env::var_os("PASTES_DEBUG_PANEL").is_some();
@@ -71,8 +97,6 @@ pub fn do_paste(app: &AppHandle, id: i64, mode: &str) -> Res<PasteResult> {
     };
     mark("收到");
     let state = app.state::<AppState>();
-    let payload = state.store().payload(id).map_err(err)?;
-    mark("讀出內容");
     let plain = mode == "plain";
     let cc = platform::write(&payload, plain).map_err(err)?;
     state.rt().self_change = cc;

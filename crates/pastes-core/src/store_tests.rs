@@ -661,3 +661,20 @@ fn raw_type_filter() {
         assert!(!keep_raw_type(t), "{t}");
     }
 }
+
+#[test]
+fn tidy_source_text_html_and_exclusions() {
+    let (_d, mut s) = store();
+    let t0 = now_ms();
+    let mut c = text("粗體 一般", "Chrome", t0);
+    c.html = Some("<b>粗體</b> 一般".as_bytes().to_vec());
+    let id = s.record(&c, MB).unwrap().id;
+    let (t, h) = s.tidy_source(id).unwrap().unwrap();
+    assert_eq!((t.as_str(), h.as_deref()), ("粗體 一般", Some("<b>粗體</b> 一般")));
+    let opts = crate::tidy::options(crate::tidy::Source { text: Some(&t), html: h.as_deref() });
+    assert!(opts.iter().any(|o| o.id == "html_md"), "{opts:?}");
+    // 機密與圖片不整理
+    let sec = s.record(&text("OPENAI_API_KEY=sk-proj-abcdefghijklmnop1234", "VS Code", t0 + 1), MB).unwrap().id;
+    assert!(s.tidy_source(sec).unwrap().is_none());
+    assert!(s.tidy_source(99_999).is_err());
+}

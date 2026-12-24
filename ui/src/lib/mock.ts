@@ -289,6 +289,25 @@ export async function handle(cmd: string, args: Record<string, unknown> = {}): P
     }
     case "reveal_ocr":
       return clips.find((x) => x.id === args.id)?.ocr ?? null;
+    case "tidy_options": {
+      // 示範用的粗略判斷；真正的規則在 pastes-core 的 tidy.rs
+      const c = clips.find((x) => x.id === args.id);
+      if (!c || c.kind === "image" || c.kind === "file" || c.redacted) return [];
+      const b = c.body.trim();
+      const out: { id: string; label: string }[] = [];
+      if (/^[[{]/.test(b)) {
+        out.push({ id: "json_pretty", label: "整理：JSON 排版" }, { id: "json_minify", label: "整理：JSON 壓成一行" });
+      }
+      if (/^select\b/i.test(b)) out.push({ id: "sql", label: "整理：SQL 排版" });
+      if (b.includes("\t")) out.push({ id: "table_md", label: "整理：轉 Markdown 表格" }, { id: "table_csv", label: "整理：轉 CSV" });
+      if (b.split("\n").length > 1) out.push({ id: "join", label: "整理：合併成一行" });
+      return out;
+    }
+    case "paste_tidied":
+      if (args.mode === "copy") return { pasted: false, copied: true, message: "已複製整理後的內容" };
+      return status.accessibility
+        ? { pasted: true, copied: true, message: "已貼上（示範）" }
+        : { pasted: false, copied: true, message: "已複製，按 ⌘V 貼上。給輔助使用權限後可直接貼上。" };
     case "copy_ocr":
       return "已複製圖中文字（示範）";
     case "reset_ocr":

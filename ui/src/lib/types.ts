@@ -10,6 +10,12 @@ export interface ImageView {
   bytes: number;
 }
 
+/** ⌘K 選單裡的整理動作（docs/tidy-spec.md） */
+export interface TidyOption {
+  id: string;
+  label: string;
+}
+
 export interface Clip {
   id: number;
   kind: Kind;

@@ -1100,6 +1100,23 @@ impl Store {
     }
 
     /// 寫回剪貼簿需要的完整資料。
+    /// 整理用的內容：純文字與 HTML。圖片、檔案、遮蔽中的機密回傳 None（不提供整理）。
+    pub fn tidy_source(&self, id: i64) -> Result<Option<(String, Option<String>)>> {
+        let row: Option<(String, Option<String>, bool)> = self
+            .conn
+            .query_row("SELECT kind, text, redacted FROM clips WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let (kind, text, redacted) = row.context("找不到這筆紀錄")?;
+        let kind = Kind::parse(&kind).unwrap_or(Kind::Text);
+        let Some(text) = text.filter(|_| !redacted && !matches!(kind, Kind::Image | Kind::File)) else {
+            return Ok(None);
+        };
+        let path: Option<String> =
+            self.conn.query_row("SELECT path FROM blobs WHERE clip_id = ?1 AND format = 'public.html' ORDER BY id DESC LIMIT 1", [id], |r| r.get(0)).optional()?;
+        let html = path.and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+        Ok(Some((text, html)))
+    }
+
     pub fn payload(&self, id: i64) -> Result<ClipPayload> {
         let (kind, text): (String, Option<String>) =
             self.conn.query_row("SELECT kind, text FROM clips WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.context("找不到這筆紀錄")?;

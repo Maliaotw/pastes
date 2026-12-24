@@ -55,6 +55,8 @@ pub fn run() {
             commands::get_clip,
             commands::reveal,
             commands::paste,
+            commands::tidy_options,
+            commands::paste_tidied,
             commands::paste_slot,
             commands::set_pinned,
             commands::delete_clip,

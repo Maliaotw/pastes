@@ -536,6 +536,30 @@ if [ -n "$id" ] && case "$note" in *超過每筆上限*) true;; *) false;; esac 
   pass FMT-big "40 MB 的 Excel 原生格式超過每筆上限：只留基本格式並註明（${note%%，只留*}），貼上照樣有文字與 HTML 表格"
 else fail FMT-big "紀錄 ${id:-沒有}，原因「${note}」，貼回 ${after:0:200}"; fi
 
+# ---------- 整理後貼上（docs/tidy-spec.md） ----------
+# TIDY-01 JSON 排版：鍵的順序與數字寫法照原樣；整理結果不另存一筆
+JS='{"b":1.0,"a":[1,{"c":null}]}'
+P text "$JS"; jid=$(wait_clip "$JS")
+n0=$(sql "select count(*) from clips")
+ops=$(vjs panel "return (await window.__TAURI_INTERNALS__.invoke(\"tidy_options\",{id:${jid:-0}})).map(o=>o.id).join(\",\")")
+vjs panel "await window.__TAURI_INTERNALS__.invoke(\"paste_tidied\",{id:${jid:-0},op:\"json_pretty\",mode:\"copy\"}); return 1" >/dev/null; sleep 1
+got=$(P get); n1=$(sql "select count(*) from clips")
+want=$(printf '{\n  "b": 1.0,\n  "a": [\n    1,\n    {\n      "c": null\n    }\n  ]\n}')
+if [ -n "$jid" ] && [ "$got" = "$want" ] && [ "$n0" = "$n1" ] && [ "$ops" = json_pretty ]; then
+  pass TIDY-01 "一行的 JSON 只出現「JSON 排版」（已經是一行，不出現壓成一行）；排版後剪貼簿是兩格縮排、鍵順序與 1.0 照原樣，沒有多存一筆"
+else fail TIDY-01 "紀錄 ${jid:-沒有}，動作「${ops}」，剪貼簿「${got}」，筆數 ${n0}→${n1}"; fi
+# TIDY-02 面板 ⌘K → 打「Markdown」→ ⌘↵：Excel 的表格（TSV＋HTML）整理成 Markdown 表格只複製
+python3 -c 'import json,sys; json.dump([{"public.utf8-plain-text":{"text":"整理驗證品名\t價格\n琴酒\t800\n"},"public.html":{"text":"<table><tr><td>整理驗證品名</td><td>價格</td></tr><tr><td>琴酒</td><td>800</td></tr></table>"}}],open(sys.argv[1],"w"))' "$FX/tidy.json"
+t0=$(nowms); P load "$FX/tidy.json"
+tid=""; for _ in $(seq 1 40); do tid=$(sql "select id from clips where last_seen>=$t0 order by last_seen desc limit 1"); [ -n "$tid" ] && break; sleep 0.1; done
+vcmd panel >/dev/null; sleep 0.8
+r=$(vjs panel 'const w=ms=>new Promise(r=>setTimeout(r,ms)); const q=document.getElementById("q"); const k=(el,key,o={})=>el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...o})); q.value="整理驗證品名"; q.dispatchEvent(new Event("input",{bubbles:true})); for(let i=0;i<40&&document.querySelectorAll(".row").length!==1;i++) await w(50); k(q,"k",{metaKey:true}); let acts=""; for(let i=0;i<60;i++){ acts=[...document.querySelectorAll(".act")].map(a=>a.innerText.split("\n")[0]).filter(t=>t.startsWith("整理")).join("、"); if(acts) break; await w(50);} const m=document.getElementById("menu-q"); m.value="Markdown"; m.dispatchEvent(new Event("input",{bubbles:true})); await w(100); k(m,"Enter",{metaKey:true}); await w(600); return acts+"|"+(document.querySelector(".toast")?.innerText||"")' 15)
+vcmd hide >/dev/null; got=$(P get)
+want=$(printf '| 整理驗證品名 | 價格 |\n| --- | --- |\n| 琴酒 | 800 |')
+if [ -n "$tid" ] && [ "$got" = "$want" ] && case "$r" in *整理：轉\ Markdown\ 表格*) true;; *) false;; esac; then
+  pass TIDY-02 "面板 ⌘K 列出「${r%%|*}」；打「Markdown」⌘↵ 後剪貼簿是 Markdown 表格，提示「${r#*|}」"
+else fail TIDY-02 "紀錄 ${tid:-沒有}，選單「${r}」，剪貼簿「${got}」"; fi
+
 # P3-pin-restore 結束再打開：開著的釘圖放回原位，透明度也一樣
 saved=$(vcmd pins); saved=${saved#*saved=}; k=$(echo "$saved" | grep -o '"id"' | wc -l | tr -d ' ')
 vcmd quit >/dev/null; for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done

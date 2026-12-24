@@ -12,6 +12,7 @@ pub mod export;
 pub mod settings;
 pub mod shot;
 pub mod store;
+pub mod tidy;
 pub mod timeline;
 
 pub use model::{AppInfo, Capture, ClipPayload, ClipView, ImageData, Kind};

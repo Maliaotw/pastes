@@ -1,6 +1,6 @@
 // 前端呼叫後端的唯一入口。在 Tauri 裡用 invoke；直接用瀏覽器開（npm run dev）時改用示範資料，
 // 方便調整畫面，不必每次都建置 App。
-import type { Clip, DayEntry, DayInfo, ExportResult, Filter, ImportStats, PasteMode, PasteResult, PinGroup, Settings, Status, SummaryInfo, DayNote } from "./types";
+import type { Clip, DayEntry, DayInfo, ExportResult, Filter, ImportStats, PasteMode, PasteResult, PinGroup, Settings, Status, SummaryInfo, DayNote, TidyOption } from "./types";
 import * as mock from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -17,6 +17,8 @@ export const api = {
   getClip: (id: number) => call<Clip | null>("get_clip", { id }),
   reveal: (id: number) => call<string | null>("reveal", { id }),
   paste: (id: number, mode: PasteMode) => call<PasteResult>("paste", { id, mode }),
+  tidyOptions: (id: number) => call<TidyOption[]>("tidy_options", { id }),
+  pasteTidied: (id: number, op: string, mode: "paste" | "copy") => call<PasteResult>("paste_tidied", { id, op, mode }),
   pasteSlot: (slot: number, mode: PasteMode) => call<PasteResult>("paste_slot", { slot, mode }),
   setPinned: (id: number, pinned: boolean) => call<void>("set_pinned", { id, pinned }),
   deleteClip: (id: number) => call<void>("delete_clip", { id }),

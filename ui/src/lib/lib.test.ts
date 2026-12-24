@@ -165,6 +165,16 @@ describe("⌘K 動作選單", () => {
     const ids = img.map((a) => a.id);
     for (const id of ["paste", "plain", "copy", "pin", "pinScreen", "copyOcr", "showInMain", "delete"]) expect(ids).toContain(id);
   });
+  it("整理：只列用得上的，沒有時留一列灰的說原因，還在問時不列", () => {
+    const opts = [{ id: "json_pretty", label: "整理：JSON 排版" }, { id: "join", label: "整理：合併成一行" }];
+    const list = actionsFor(baseClip(), true, opts);
+    expect(filterActions(list, "整理").map((a) => a.id)).toEqual(["tidy:json_pretty", "tidy:join"]);
+    expect(list[list.length - 1].id).toBe("delete"); // 刪除仍在最後
+    expect(actionsFor(baseClip(), true, null).some((a) => a.id.startsWith("tidy:"))).toBe(false);
+    expect(actionsFor(baseClip(), true, []).find((a) => a.id === "tidy:none")?.disabled).toBe("這筆內容沒有可以整理的地方");
+    expect(actionsFor(baseClip({ kind: "image" }), true, []).find((a) => a.id === "tidy:none")?.disabled).toBe("圖片不能整理");
+    expect(actionsFor(baseClip({ redacted: true }), true, []).find((a) => a.id === "tidy:none")?.disabled).toBe("遮蔽中的機密不整理");
+  });
   it("寫備註：有備註時改成「改備註」", () => {
     expect(actionsFor(baseClip()).find((a) => a.id === "note")).toMatchObject({ label: "寫備註", key: "⌘E", disabled: null });
     expect(actionsFor(baseClip({ note: "部署用" })).find((a) => a.id === "note")?.label).toBe("改備註");

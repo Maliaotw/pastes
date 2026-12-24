@@ -86,6 +86,8 @@ case "dump":
     }
     let j = try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
     print(String(data: j, encoding: .utf8)!)
+case "get":
+    print(pb.string(forType: .string) ?? "", terminator: "")
 case "clear":
     pb.clearContents()
 case "count":

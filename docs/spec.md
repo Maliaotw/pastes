@@ -1,6 +1,6 @@
 # pastes 整體說明與規格書
 
-版本：第三期（2026-12-24），分支 `stability`。這份是**現在做到哪裡**的總整理：產品是什麼、每個功能怎麼運作、資料放哪、怎麼驗收、還缺什麼。各期當時的決策與測試細節在 [phase1.md](phase1.md)、[phase2.md](phase2.md)、[phase3-spec.md](phase3-spec.md)、[stability.md](stability.md)；安裝與使用步驟在 [README](../README.md)。
+版本：第四期（2026-12-24），分支 `master`（開發在 `dev`，見 [branching.md](branching.md)）。這份是**現在做到哪裡**的總整理：產品是什麼、每個功能怎麼運作、資料放哪、怎麼驗收、還缺什麼。各期當時的決策與測試細節在 [phase1.md](phase1.md)、[phase2.md](phase2.md)、[phase3-spec.md](phase3-spec.md)、[stability.md](stability.md)；安裝與使用步驟在 [README](../README.md)。
 
 ---
 
@@ -323,7 +323,7 @@ scripts/pastes_daily.py ──► Ollama／OpenAI 相容／Claude
 
 ## 11. 待決事項
 
-1. 推到 GitHub：`stability` 分支目前只在本地，推之前要你同意。
+1. 分支：12-24 起 `master` 放每天用的版本、`dev` 放開發中的（[branching.md](branching.md)）；要不要在 master 打版本標籤、要不要開 GitHub 的分支保護，待決。
 2. 手動清單 7 步（尤其螢幕錄製權限與真的截圖、全螢幕上的框選層）。
 3. Intel 貼上延遲：要推到 GitHub 讓 CI 跑新的計時。
 4. 一週真實日報的來源編號命中率，決定要不要調整提示詞或模型。

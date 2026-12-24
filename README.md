@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/Maliaotw/pastes/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Maliaotw/pastes/actions/workflows/ci.yml)
 
-> 舊版 wxPython 1.0 保留在分支 [`v1-legacy`](https://github.com/Maliaotw/pastes/tree/v1-legacy)。
+> 舊版 wxPython 1.0 保留在分支 [`v1-legacy`](https://github.com/Maliaotw/pastes/tree/v1-legacy)。`master` 是每天用的版本，開發在 `dev`（[分支規劃](docs/branching.md)）。
 
 鍵盤叫出的剪貼簿紀錄，晚上用本機模型整理成日報。舊版 [pastes](https://github.com/Maliaotw/pastes)（wxPython、每秒 pbpaste、只存文字）的重寫版。
 

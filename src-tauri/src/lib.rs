@@ -1,6 +1,7 @@
 //! pastes App：選單列常駐、⇧⌘V 快速面板、主視窗（日報、時間軸、釘選、設定）、釘到螢幕的圖片。
 
 mod commands;
+mod keychain;
 mod pin;
 mod platform;
 mod state;
@@ -69,6 +70,10 @@ pub fn run() {
             commands::import_legacy,
             commands::summary_get,
             commands::summary_run,
+            commands::llm_key_status,
+            commands::llm_set_key,
+            commands::llm_test,
+            commands::llm_is_local,
             commands::reveal_in_finder,
             commands::set_shot,
             commands::reveal_ocr,

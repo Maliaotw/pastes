@@ -114,6 +114,10 @@ let settings: Settings = {
   summary_auto: true,
   summary_time: "23:50",
   summary_model: "qwen2.5:7b",
+  llm_provider: "ollama",
+  llm_base_url: "",
+  llm_allow_cloud: false,
+  vision_model: "",
   summary_out_dir: "",
   python_path: "",
   panel_limit: 200,
@@ -152,6 +156,16 @@ const SUMMARY_MD = `# 2026-12-23 剪貼簿日報
 
 export async function handle(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
   switch (cmd) {
+    case "llm_key_status":
+      return false;
+    case "llm_set_key":
+      return undefined;
+    case "llm_test":
+      return "可以用 · 回應 0.3 秒（示範）";
+    case "llm_is_local": {
+      const u = String(args.baseUrl ?? "");
+      return u === "" ? args.provider === "ollama" : /localhost|127\.|192\.168\.|10\.|\.local/.test(u);
+    }
     case "search": {
       const q = String(args.query ?? "").toLowerCase().trim();
       const kind = args.kind as Kind | "shot" | null;

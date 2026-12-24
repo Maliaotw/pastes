@@ -2,6 +2,7 @@
 
 pub mod classify;
 pub mod legacy;
+pub mod llm;
 pub mod model;
 pub mod privacy;
 pub mod query;

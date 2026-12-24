@@ -46,6 +46,8 @@ DEFAULT_ARCHIVE = HOME / ".pastes"
 DEFAULT_OUT = HOME / "Documents/pastes-daily"
 DEFAULT_MODEL = "qwen2.5:7b"
 OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+DEFAULT_BASE_URL = {"ollama": OLLAMA_URL, "openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com"}
+PROVIDER_LABEL = {"ollama": "Ollama", "openai": "OpenAI 相容 API", "anthropic": "Claude"}
 
 # Core Data 的時間是從 2001-01-01 UTC 起算的秒數
 CORE_DATA_EPOCH = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
@@ -387,8 +389,94 @@ def fail(msg: str) -> None:
 MAX_OUTPUT_TOKENS = 2048
 
 
-def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None = None, timeout: int = 600,
-                max_tokens: int = MAX_OUTPUT_TOKENS) -> str:
+class LLM:
+    """要送去哪個模型服務。API key 只從環境變數 PASTES_LLM_API_KEY 讀（App 從鑰匙圈取出來傳），不接受命令列參數。"""
+    provider = "ollama"
+    base_url = OLLAMA_URL
+    api_key = ""
+    allow_cloud = False
+
+
+def is_local_url(url: str) -> bool:
+    """本機或內網：localhost、私有網段、*.local、沒有點的主機名稱。其他都算雲端。和 pastes-core 的 llm::is_local 一致。"""
+    import ipaddress
+    import urllib.parse
+    host = (urllib.parse.urlsplit(url if "//" in url else "//" + url).hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or "." not in host and ":" not in host:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):  # Tailscale 等 CGNAT 內網
+        return True
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def _hide_key(text: str) -> str:
+    return text.replace(LLM.api_key, "***") if LLM.api_key else text
+
+
+def _post(url: str, payload: dict, headers: dict, timeout: int) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json", **headers})
+    name = PROVIDER_LABEL.get(LLM.provider, LLM.provider)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        detail = _hide_key(exc.read().decode("utf-8", "replace")[:300])
+        hint = {401: "API key 不對或沒有填。", 403: "API key 沒有權限。", 404: "網址或模型名稱不對。"}.get(exc.code, "")
+        if LLM.provider == "ollama" and exc.code == 404:
+            hint = f"找不到模型的話，請執行 `ollama pull {payload.get('model')}`。"
+        fail(f"{name} 回應錯誤 {exc.code}：{detail}\n{hint}".rstrip())
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        extra = "請確認 Ollama 已啟動（ollama serve）。" if LLM.provider == "ollama" else "請確認網址對、服務開著。"
+        fail(f"連不到 {name}（{LLM.base_url}）：{_hide_key(str(exc))}\n{extra}")
+    except json.JSONDecodeError:
+        fail(f"{name}（{LLM.base_url}）回傳的不是 JSON，網址可能不對。")
+
+
+def _strip_think(text: str) -> str:
+    # 會思考的模型（Qwen3 等）有時把思考過程放在 <think>…</think> 裡
+    return re.sub(r"(?s)<think>.*?</think>", "", text).strip()
+
+
+def llm_chat(model: str, prompt: str, system: str, images: list[str] | None = None, timeout: int = 600,
+             max_tokens: int = MAX_OUTPUT_TOKENS) -> str:
+    """送一次對話給設定的模型服務，回傳文字。images 是 base64 的 PNG。"""
+    if not LLM.allow_cloud and not is_local_url(LLM.base_url):
+        fail(f"{LLM.base_url} 是雲端服務，設定頁「允許把剪貼簿內容送到雲端模型」沒有打開，沒有送出。")
+    base = LLM.base_url.rstrip("/")
+    if LLM.provider == "openai":
+        content: list | str = prompt
+        if images:
+            content = [{"type": "text", "text": prompt}] + [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b}"}} for b in images]
+        payload = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+        official = "api.openai.com" in base
+        # OpenAI 官方的新模型只收 max_completion_tokens，也不一定能調 temperature；其他相容服務用通用的寫法
+        if official:
+            payload["max_completion_tokens"] = max_tokens
+        else:
+            payload.update({"max_tokens": max_tokens, "temperature": 0.3})
+        headers = {"Authorization": f"Bearer {LLM.api_key}"} if LLM.api_key else {}
+        data = _post(f"{base}/chat/completions", payload, headers, timeout)
+        try:
+            return _strip_think(data["choices"][0]["message"].get("content") or "")
+        except (KeyError, IndexError, TypeError):
+            fail(f"OpenAI 相容 API 回傳的格式看不懂：{_hide_key(json.dumps(data, ensure_ascii=False)[:200])}")
+    if LLM.provider == "anthropic":
+        blocks = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b}} for b in images or []]
+        payload = {"model": model, "max_tokens": max_tokens, "temperature": 0.3, "system": system,
+                   "messages": [{"role": "user", "content": blocks + [{"type": "text", "text": prompt}]}]}
+        headers = {"x-api-key": LLM.api_key, "anthropic-version": "2023-06-01"}
+        data = _post(f"{base}/v1/messages", payload, headers, timeout)
+        try:
+            return _strip_think("".join(b.get("text", "") for b in data["content"] if b.get("type") == "text"))
+        except (KeyError, TypeError):
+            fail(f"Claude API 回傳的格式看不懂：{_hide_key(json.dumps(data, ensure_ascii=False)[:200])}")
     msg = {"role": "user", "content": prompt}
     if images:
         msg["images"] = images
@@ -398,16 +486,7 @@ def ollama_chat(model: str, prompt: str, system: str, images: list[str] | None =
         "messages": [{"role": "system", "content": system}, msg],
         "options": {"num_ctx": 16384, "temperature": 0.3, "num_predict": max_tokens, "repeat_penalty": 1.15},
     }
-    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode(),
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())["message"]["content"].strip()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300]
-        fail(f"Ollama 回應錯誤 {exc.code}：{detail}\n如果是找不到模型，請執行 `ollama pull {model}`。")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-        fail(f"連不到 Ollama（{OLLAMA_URL}）：{exc}\n請確認 Ollama 已啟動（ollama serve），並已執行 `ollama pull {model}`。")
+    return _strip_think(_post(f"{base}/api/chat", payload, {}, timeout)["message"]["content"])
 
 
 def chunks(records: list[Record], size: int) -> list[str]:
@@ -432,15 +511,15 @@ def summarize(records: list[Record], model: str, chunk_chars: int, cite: bool = 
     system = SYSTEM_PROMPT + (CITE_RULE if cite else "")
     parts = chunks(records, chunk_chars)
     if len(parts) == 1:
-        return ollama_chat(model, parts[0], system)
+        return llm_chat(model, parts[0], system)
     # 內容太長：先分段摘要，再合併
     partials = []
     for i, part in enumerate(parts, 1):
-        partials.append(ollama_chat(model, part,
+        partials.append(llm_chat(model, part,
                                     f"以下是使用者今天剪貼簿的第 {i}/{len(parts)} 段。用繁體中文條列重點（10 點以內），不要捏造。"
                                     + ("每點最後保留原本的 [#編號]。" if cite else "")))
     merged = "\n\n".join(f"### 第 {i} 段重點\n{p}" for i, p in enumerate(partials, 1))
-    return ollama_chat(model, merged, system + "\n（輸入是分段重點，請合併成一份，保留 [#編號]。）")
+    return llm_chat(model, merged, system + "\n（輸入是分段重點，請合併成一份，保留 [#編號]。）")
 
 
 # 日報要點的寫法。App（ui/src/lib/markdown.ts）用同一套規則，兩邊都跑 rules/citation_cases.json 的例子。
@@ -555,12 +634,12 @@ def summarize_clustered(items: list[Item], model: str, chunk_chars: int, max_cha
     system = SYSTEM_PROMPT + CLUSTER_RULE
     parts = chunks(build_cluster_records(clusters, max_chars_per_item), chunk_chars)
     if len(parts) == 1:
-        out = ollama_chat(model, parts[0], system)
+        out = llm_chat(model, parts[0], system)
     else:
-        partials = [ollama_chat(model, part, f"以下是使用者今天剪貼簿的第 {i}/{len(parts)} 段，已分群。用繁體中文條列重點（10 點以內），"
+        partials = [llm_chat(model, part, f"以下是使用者今天剪貼簿的第 {i}/{len(parts)} 段，已分群。用繁體中文條列重點（10 點以內），"
                                 "每點最後保留原本的 [C群編號]，不要捏造。") for i, part in enumerate(parts, 1)]
         merged = "\n\n".join(f"### 第 {i} 段重點\n{p}" for i, p in enumerate(partials, 1))
-        out = ollama_chat(model, merged, system + "\n（輸入是分段重點，請合併成一份，保留 [C群編號]。）")
+        out = llm_chat(model, merged, system + "\n（輸入是分段重點，請合併成一份，保留 [C群編號]。）")
     return expand_clusters(out, clusters)
 
 
@@ -582,7 +661,7 @@ def describe_images(items: list[Item], model: str, limit: int) -> int:
                     subprocess.run([sips, "-Z", "1024", "-s", "format", "png", str(src), "--out", str(out)],
                                    capture_output=True)
                 img = (out if out.exists() else src).read_bytes()
-            desc = ollama_chat(model, "用一句繁體中文描述這張截圖的內容（是什麼畫面、在做什麼）。", "你是看圖助理。",
+            desc = llm_chat(model, "用一句繁體中文描述這張截圖的內容（是什麼畫面、在做什麼）。", "你是看圖助理。",
                                images=[base64.b64encode(img).decode()], timeout=300, max_tokens=200)
             it.note = " ".join(desc.split())
             done += 1
@@ -592,7 +671,7 @@ def describe_images(items: list[Item], model: str, limit: int) -> int:
 def main() -> None:
     global STATUS_JSON
     default_source = "pastes" if PASTES_DB.exists() or not MACCY_DB.exists() else "maccy"
-    ap = argparse.ArgumentParser(description="讀剪貼簿紀錄（pastes 或 Maccy），用本機 Ollama 寫每日總結")
+    ap = argparse.ArgumentParser(description="讀剪貼簿紀錄（pastes 或 Maccy），用模型寫每日總結（預設本機 Ollama）")
     ap.add_argument("--source", choices=["pastes", "maccy"], default=os.environ.get("PASTES_DAILY_SOURCE", default_source),
                     help=f"資料來源；預設 {default_source}")
     ap.add_argument("--date", help="要總結的日期 YYYY-MM-DD；預設今天，凌晨 6 點前執行則預設昨天")
@@ -601,7 +680,15 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=Path(os.environ.get("PASTES_DAILY_OUT", DEFAULT_OUT)))
     ap.add_argument("--model", default=os.environ.get("PASTES_DAILY_MODEL", DEFAULT_MODEL))
     ap.add_argument("--vision-model", default=os.environ.get("PASTES_DAILY_VISION_MODEL"),
-                    help="選用：本機視覺模型（例如 qwen2.5vl:7b），設定後會描述圖片")
+                    help="選用：看圖模型（例如 qwen2.5vl:7b），設定後會描述圖片；和 --model 用同一個服務")
+    ap.add_argument("--provider", choices=["ollama", "openai", "anthropic"], default=os.environ.get("PASTES_LLM_PROVIDER", "ollama"),
+                    help="模型服務：ollama（預設）、openai（OpenAI 相容 API，例如 vLLM、LM Studio、OpenRouter）、anthropic（Claude）。"
+                         "API key 放環境變數 PASTES_LLM_API_KEY")
+    ap.add_argument("--base-url", default=os.environ.get("PASTES_LLM_BASE_URL") or None,
+                    help="服務網址；預設 ollama 是 OLLAMA_HOST 或 http://localhost:11434，openai 是 https://api.openai.com/v1")
+    ap.add_argument("--allow-cloud", action="store_true", default=os.environ.get("PASTES_LLM_ALLOW_CLOUD") == "1",
+                    help="允許送到雲端服務（不是本機或內網的網址）。沒給的話雲端網址一律不送")
+    ap.add_argument("--test-connection", action="store_true", help="只送一句話測試模型服務，印出結果")
     ap.add_argument("--max-images", type=int, default=10, help="最多描述幾張圖片")
     ap.add_argument("--max-chars-per-item", type=int, default=1500)
     ap.add_argument("--chunk-chars", type=int, default=12000)
@@ -613,6 +700,23 @@ def main() -> None:
                     help="auto：先直接總結，帶來源編號的要點不到八成時改用分群；direct：只直接總結；cluster：先分群再總結（只用於 pastes 來源）")
     args = ap.parse_args()
     STATUS_JSON = args.status_json
+    LLM.provider = args.provider
+    LLM.base_url = (args.base_url or DEFAULT_BASE_URL[args.provider]).strip().rstrip("/")
+    LLM.api_key = os.environ.get("PASTES_LLM_API_KEY", "").strip()
+    LLM.allow_cloud = args.allow_cloud
+    cloud = not is_local_url(LLM.base_url)
+    model_label = f"{args.model}（{PROVIDER_LABEL[args.provider]}{'，雲端' if cloud else ''}）"
+
+    if args.test_connection:
+        import time
+        t0 = time.monotonic()
+        reply = llm_chat(args.model, "回答「可以」兩個字就好。", "你是測試連線用的助理。", timeout=60, max_tokens=64)
+        ms = int((time.monotonic() - t0) * 1000)
+        msg = f"可以用 · 回應 {ms / 1000:.1f} 秒" + ("（雲端）" if cloud else "") + (f" · 模型回答：{reply[:30]}" if reply else "")
+        print(msg)
+        if STATUS_JSON:
+            print(json.dumps({"status": "ok", "message": msg, "model": args.model, "ms": ms}, ensure_ascii=False))
+        return
 
     if args.date:
         try:
@@ -691,7 +795,7 @@ def main() -> None:
     if cite and points:
         notes.append(f"來源編號 {cited}/{points} 點" + ("（先分群再總結）" if strategy_used == "cluster" else ""))
     header = (f"# {day.isoformat()} 剪貼簿日報\n\n"
-              f"> {n_text} 筆文字、{n_img} 張圖片，遮蔽敏感字串 {redacted} 處。模型：{args.model}"
+              f"> {n_text} 筆文字、{n_img} 張圖片，遮蔽敏感字串 {redacted} 處。模型：{model_label}"
               f"{'、' + args.vision_model if args.vision_model else ''}"
               f"{'。' + '；'.join(notes) if notes else ''}\n\n")
     out.write_text(header + summary + "\n", encoding="utf-8")

@@ -108,11 +108,17 @@ vjs() {
 
 # ---------- 開 App ----------
 mkdir -p "$HOME_DIR"
+# 暫存鑰匙圈（App 用 PASTES_KEYCHAIN 存 API key，不碰登入鑰匙圈）與假的模型服務
+KC=$OUT/work/verify.keychain-db
+security create-keychain -p pastes-verify "$KC" 2>>"$LOG" && security unlock-keychain -p pastes-verify "$KC" 2>>"$LOG"
+FAKELOG=$OUT/work/fake_llm.jsonl; : >"$FAKELOG"
+python3 "$HERE/fake_llm.py" "$FAKELOG" "$OUT/work/fake_llm.port" 2>>"$LOG" &
+FAKEPID=$!
 log "啟動 ${APP}（PASTES_HOME=${HOME_DIR}，剪貼簿 ${PB}）"
-PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_SCREENSHOT_BUNDLES="$SHOTID" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
+PASTES_KEYCHAIN="$KC" PASTES_HOME="$HOME_DIR" PASTES_PASTEBOARD="$PB" PASTES_VERIFY_CMDS="$CMDS" PASTES_SCREENSHOT_BUNDLES="$SHOTID" PASTES_DEBUG_SHOW=none PASTES_DEBUG_PANEL=1 \
   "$APP/Contents/MacOS/pastes" >"$OUT/app.log" 2>"$ERR" &
 PID=$!
-cleanup() { kill "$PID" 2>/dev/null; pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; pkill -f "$SHOTAPP/Contents/MacOS/wintool" 2>/dev/null; }
+cleanup() { kill "$PID" "$FAKEPID" 2>/dev/null; security delete-keychain "$KC" 2>/dev/null; pkill -f "$FSAPP/Contents/MacOS/wintool" 2>/dev/null; pkill -f "$SHOTAPP/Contents/MacOS/wintool" 2>/dev/null; }
 trap cleanup EXIT
 for _ in $(seq 1 50); do [ -f "$DB" ] && grep -q '面板模式' "$ERR" 2>/dev/null && break; sleep 0.2; done
 sleep 1
@@ -285,9 +291,9 @@ else fail P1-9 "第二列「${row2}」，貼上 #${pid_:-沒有}「${ptext}」";
 # P1-settings 設定頁：改模型與日報資料夾、按「儲存設定」，資料庫裡的設定跟著變
 DAILY=$OUT/daily; mkdir -p "$DAILY"; MODEL=${PASTES_VERIFY_MODEL:-qwen2.5:7b}
 vcmd 'menu settings' >/dev/null; sleep 1
-r=$(vjs main "$W"' const f=t=>[...document.querySelectorAll("label")].find(l=>l.innerText.trim().startsWith(t)).querySelector("input"); const set=(el,v)=>{el.value=v; el.dispatchEvent(new Event("input",{bubbles:true}));}; set(f("本機模型"),"'"$MODEL"'"); set(f("日報資料夾"),"'"$DAILY"'"); await w(100); btn("儲存設定").click(); await w(800); return /已儲存/.test(document.body.innerText)')
+r=$(vjs main "$W"' const f=t=>[...document.querySelectorAll("label")].find(l=>l.innerText.trim().startsWith(t)).querySelector("input"); const set=(el,v)=>{el.value=v; el.dispatchEvent(new Event("input",{bubbles:true}));}; set(f("模型名稱"),"'"$MODEL"'"); set(f("日報資料夾"),"'"$DAILY"'"); await w(100); btn("儲存設定").click(); await w(800); return /已儲存/.test(document.body.innerText)')
 st=$(sql "select json_extract(value,'\$.summary_model')||'|'||json_extract(value,'\$.summary_out_dir') from settings where key='app'")
-[ "$r" = true ] && [ "$st" = "$MODEL|$DAILY" ] && pass P1-settings "設定頁改模型（${MODEL}）與日報資料夾、按「儲存設定」：畫面顯示已儲存，資料庫的設定跟著變" || fail P1-settings "畫面 ${r}，資料庫 ${st}"
+[ "$r" = true ] && [ "$st" = "$MODEL|$DAILY" ] && pass P1-settings "設定頁改模型名稱（${MODEL}）與日報資料夾、按「儲存設定」：畫面顯示已儲存，資料庫的設定跟著變" || fail P1-settings "畫面 ${r}，資料庫 ${st}"
 
 # P1-summary 日報頁按「現在產生」：要給本機有的模型（PASTES_VERIFY_MODEL），會呼叫 Ollama 一次
 if [ -n "${PASTES_VERIFY_MODEL:-}" ]; then
@@ -300,6 +306,44 @@ if [ -n "${PASTES_VERIFY_MODEL:-}" ]; then
     pass P1-summary "日報頁按「現在產生」：${r}；日報檔在指定的資料夾，敏感字串沒有寫進去"
   else fail P1-summary "畫面「${r}」，資料庫 ${srow}"; fi
 else skip P1-summary "沒有給本機模型（PASTES_VERIFY_MODEL），日報沒驗"; fi
+
+# ---------- 第三期 A：日報接其他模型服務（假的 OpenAI 相容服務與 Claude 服務，跑在本機） ----------
+FPORT=$(cat "$OUT/work/fake_llm.port" 2>/dev/null); FKEY=sk-verify-NOTREAL0123456789
+SETF='const f=t=>[...document.querySelectorAll("label")].find(l=>l.innerText.trim().startsWith(t)); const inp=t=>f(t).querySelector("input,select"); const set=(el,v)=>{el.value=v; el.dispatchEvent(new Event("input",{bubbles:true})); el.dispatchEvent(new Event("change",{bubbles:true}));};'
+if [ -z "$FPORT" ]; then fail P3-llm "假的模型服務沒起來"; else
+  vcmd 'menu settings' >/dev/null; sleep 1
+  # 選 OpenAI 相容、填本機網址與 key、存進鑰匙圈、測試連線、儲存
+  r=$(vjs main "$W $SETF"' set(inp("模型服務"),"openai"); await w(200); set(inp("服務網址"),"http://127.0.0.1:'"$FPORT"'/v1"); set(inp("模型名稱"),"fake-model"); await w(300); set(inp("API key"),"'"$FKEY"'"); await w(100); btn("存進鑰匙圈").click(); await w(800); const km=document.body.innerText.includes("已存進鑰匙圈"); btn("測試連線").click(); for(let i=0;i<100&&!/可以用|錯誤|失敗|雲端/.test(document.querySelector("[role=status]")?.innerText||"");i++) await w(100); const tm=[...document.querySelectorAll("[role=status]")].map(e=>e.innerText).join(" / "); btn("儲存設定").click(); await w(800); return km+" | "+tm' 20)
+  kc_key=$(security find-generic-password -s tw.maliao.pastes.llm -a openai -w "$KC" 2>/dev/null)
+  auth=$(python3 -c 'import json,sys;l=[json.loads(x) for x in open(sys.argv[1])];print(l[-1]["headers"].get("authorization","") if l else "")' "$FAKELOG")
+  in_db=$(sql "select count(*) from settings where value like '%$FKEY%'")
+  st=$(sql "select json_extract(value,'\$.llm_provider')||'|'||json_extract(value,'\$.llm_base_url')||'|'||json_extract(value,'\$.summary_model') from settings where key='app'")
+  case "$r" in "true | 可以用"*) ok1=yes;; *) ok1=no;; esac
+  if [ "$ok1" = yes ] && [ "$kc_key" = "$FKEY" ] && [ "$auth" = "Bearer $FKEY" ] && [ "$in_db" = 0 ] && [ "$st" = "openai|http://127.0.0.1:$FPORT/v1|fake-model" ]; then
+    pass P3-llm "設定頁選「OpenAI 相容 API」、填本機網址與 API key：key 存進鑰匙圈（不在資料庫），「測試連線」顯示「${r#true | }」，服務收到 Bearer key"
+  else fail P3-llm "畫面「${r}」，鑰匙圈 ${kc_key:-沒有}，服務收到「${auth}」，資料庫有 key ${in_db} 筆，設定 ${st}"; fi
+
+  # 用這個服務產生日報：日報檔頭寫服務名稱、思考過程與 key 不寫進去、送出的內容已遮蔽
+  # （App 的錯誤輸出裡只排除驗證通道回顯的 js 指令：那一行是這個腳本自己送進去、含 key 的指令）
+  n0=$(wc -l <"$FAKELOG" | tr -d ' ')
+  vcmd 'menu summary' >/dev/null; sleep 1
+  vjs main "$W"' const b=[...document.querySelectorAll("button")].find(b=>/^(現在產生|重新產生)$/.test(b.innerText.trim())); b.click(); return 1' >/dev/null
+  today=$(date +%F); srow=""
+  for _ in $(seq 1 60); do srow=$(sql "select status from summaries where date='$today' and model='fake-model' and status in ('ok','error','empty')"); [ -n "$srow" ] && break; sleep 0.5; done
+  md="$DAILY/$today.md"; sent=$(tail -n +$((n0 + 1)) "$FAKELOG")
+  if [ "$srow" = ok ] && grep -q 'fake-model（OpenAI 相容 API）' "$md" && grep -q '假模型寫的重點' "$md" && ! grep -q '<think>' "$md" \
+     && ! grep -q "$FKEY" "$md" && ! grep -v '^\[verify\] [0-9]* js ' "$ERR" | grep -q "$FKEY" && [ -n "$sent" ] && ! echo "$sent" | grep -q abc12345; then
+    pass P3-llm-summary "日報頁「重新產生」改用 OpenAI 相容服務：日報檔頭寫「fake-model（OpenAI 相容 API）」，思考過程與 API key 沒寫進日報，送出的內容已遮蔽密碼"
+  else fail P3-llm-summary "狀態 ${srow:-沒有}，日報 $(head -3 "$md" 2>/dev/null | tr '\n' ' ')"; fi
+
+  # 雲端網址、沒有允許：不送出，畫面標示雲端
+  vcmd 'menu settings' >/dev/null; sleep 1; n1=$(wc -l <"$FAKELOG" | tr -d ' ')
+  r=$(vjs main "$W $SETF"' set(inp("服務網址"),"https://api.example.com/v1"); await w(500); const warn=document.body.innerText.includes("雲端服務"); btn("測試連線").click(); for(let i=0;i<50&&!/雲端服務，|可以用/.test([...document.querySelectorAll("[role=status]")].map(e=>e.innerText).join(" "));i++) await w(100); return warn+" | "+[...document.querySelectorAll("[role=status]")].map(e=>e.innerText).join(" / ")' 10)
+  n2=$(wc -l <"$FAKELOG" | tr -d ' ')
+  case "$r" in "true | "*"沒有打開，沒有送出"*) [ "$n1" = "$n2" ] && pass P3-llm-cloud "網址改成雲端（api.example.com）、沒有允許：畫面標示雲端服務，「測試連線」不送出" || fail P3-llm-cloud "沒允許卻送出了（${n1} → ${n2}）";;
+    *) fail P3-llm-cloud "畫面「${r}」";; esac
+  vjs main "$W"' const b=[...document.querySelectorAll("button")].find(b=>b.innerText.trim()==="還原"); b&&b.click(); return 1' >/dev/null
+fi
 
 # P2-pins 釘選分組：新增分組、把一筆釘選拖進去（網頁的拖放事件；真的滑鼠拖曳見手動清單）
 for t in 'pin-drag 甲' 'pin-drag 乙'; do P text "$t"; i=$(wait_clip "$t"); sql "update clips set pinned=1, pin_sort=$i where id=$i"; done

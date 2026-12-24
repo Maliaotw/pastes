@@ -37,23 +37,42 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
     # 模擬 7B 模型常見的問題：直接總結時大部分要點沒寫來源編號
     sloppy = False
 
+    headers_seen: list[dict] = []
+    # 回 401 並把收到的 key 原樣寫在錯誤訊息裡（測試錯誤訊息不能露出 key）
+    reject = False
+
+    @staticmethod
+    def answer(user: str) -> str:
+        if "[C" in user:
+            groups = [tok.split("]")[0] for tok in user.split("[C")[1:]]
+            return (f"## 今天做了什麼\n- 重啟服務 [C{groups[0]}]\n- 查訂單 [C{groups[-1]}]\n- 不存在的群 [C99]\n"
+                    "## 重要片段\n- 無\n## 待辦或未完成\n無")
+        ids = [tok.split("]")[0] for tok in user.split("[#")[1:]]
+        cites = "".join(f"[#{i}]" for i in ids[:2])
+        if FakeOllama.sloppy:
+            return f"## 今天做了什麼\n- 重啟服務 {cites}\n- 查訂單\n- 開會\n## 重要片段\n- 無\n## 待辦或未完成\n無"
+        return f"<think>先想一下</think>## 今天做了什麼\n- 重啟服務並查訂單 {cites}\n## 重要片段\n- 無\n## 待辦或未完成\n無"
+
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOllama.prompts.append(body)
-        user = body["messages"][-1]["content"]
-        if "[C" in user:
-            groups = [tok.split("]")[0] for tok in user.split("[C")[1:]]
-            answer = (f"## 今天做了什麼\n- 重啟服務 [C{groups[0]}]\n- 查訂單 [C{groups[-1]}]\n- 不存在的群 [C99]\n"
-                      "## 重要片段\n- 無\n## 待辦或未完成\n無")
-        else:
-            ids = [tok.split("]")[0] for tok in user.split("[#")[1:]]
-            cites = "".join(f"[#{i}]" for i in ids[:2])
-            if FakeOllama.sloppy:
-                answer = f"## 今天做了什麼\n- 重啟服務 {cites}\n- 查訂單\n- 開會\n## 重要片段\n- 無\n## 待辦或未完成\n無"
-            else:
-                answer = f"## 今天做了什麼\n- 重啟服務並查訂單 {cites}\n## 重要片段\n- 無\n## 待辦或未完成\n無"
-        data = json.dumps({"message": {"role": "assistant", "content": answer}}).encode()
-        self.send_response(200)
+        FakeOllama.headers_seen.append({"path": self.path, **{k.lower(): v for k, v in self.headers.items()}})
+        if FakeOllama.reject:
+            key = self.headers.get("x-api-key") or self.headers.get("Authorization", "")
+            return self.reply(401, {"error": {"message": f"invalid key {key}"}})
+        last = body["messages"][-1]["content"]
+        if isinstance(last, list):  # OpenAI／Claude 的多段內容
+            last = "".join(b.get("text", "") for b in last if isinstance(b, dict))
+        text = FakeOllama.answer(last)
+        if self.path.endswith("/chat/completions"):
+            return self.reply(200, {"choices": [{"message": {"role": "assistant", "content": text}}]})
+        if self.path.endswith("/v1/messages"):
+            return self.reply(200, {"content": [{"type": "text", "text": text}]})
+        self.reply(200, {"message": {"role": "assistant", "content": text}})
+
+    def reply(self, code: int, obj: dict):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -134,6 +153,12 @@ class RulesTest(unittest.TestCase):
         for p in parts:
             self.assertIn("[C1]", p)
 
+    def test_local_url_shared_cases(self):
+        cases = json.loads((ROOT / "rules/llm_local_cases.json").read_text(encoding="utf-8"))["cases"]
+        for url, local in cases:
+            with self.subTest(url):
+                self.assertEqual(pd.is_local_url(url), local)
+
     def test_app_name(self):
         self.assertEqual(pd.app_name("com.googlecode.iterm2"), "iterm2")
         self.assertEqual(pd.app_name("VS Code"), "VS Code")
@@ -154,15 +179,20 @@ class PastesSourceTest(unittest.TestCase):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         FakeOllama.prompts = []
+        FakeOllama.headers_seen = []
         FakeOllama.sloppy = False
+        FakeOllama.reject = False
 
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_script(self, *extra, ollama: str | None = None):
+    def run_script(self, *extra, ollama: str | None = None, key: str | None = None):
         env = dict(os.environ, OLLAMA_HOST=ollama or f"http://127.0.0.1:{self.server.server_port}", HOME=str(self.tmp))
+        env.pop("PASTES_LLM_API_KEY", None)
+        if key:
+            env["PASTES_LLM_API_KEY"] = key
         return subprocess.run(
             [sys.executable, str(HERE / "pastes_daily.py"), "--source", "pastes", "--db", str(self.home / "pastes.sqlite"),
              "--out-dir", str(self.out), "--status-json", *extra],
@@ -250,6 +280,78 @@ class PastesSourceTest(unittest.TestCase):
         r = self.run_script("--date", dt.date.today().isoformat(), "--strategy", "direct")
         self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["strategy"], "direct")
         self.assertEqual(len(FakeOllama.prompts), 1)
+
+    # ---------- 其他模型服務（第三期 A） ----------
+    KEY = "sk-test-SECRETKEY1234567890"
+
+    def check_summary_ok(self, r):
+        self.assertEqual(r.returncode, 0, r.stderr)
+        status = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(status["status"], "ok")
+        md = Path(status["path"]).read_text(encoding="utf-8")
+        self.assertIn("[#1]", md)
+        self.assertNotIn("<think>", md, "思考過程不能寫進日報")
+        for out in (r.stdout, r.stderr, md):
+            self.assertNotIn(self.KEY, out, "API key 不能出現在輸出與日報")
+        return md
+
+    def test_openai_compatible(self):
+        import datetime as dt
+        base = f"http://127.0.0.1:{self.server.server_port}/v1"
+        r = self.run_script("--date", dt.date.today().isoformat(), "--provider", "openai", "--base-url", base,
+                            "--model", "qwen3.8-flash-next", key=self.KEY)
+        md = self.check_summary_ok(r)
+        self.assertIn("OpenAI 相容 API", md)
+        h = FakeOllama.headers_seen[0]
+        self.assertEqual(h["path"], "/v1/chat/completions")
+        self.assertEqual(h["authorization"], f"Bearer {self.KEY}")
+        body = FakeOllama.prompts[0]
+        self.assertEqual(body["model"], "qwen3.8-flash-next")
+        self.assertLessEqual(body["max_tokens"], 4096)
+        self.assertNotIn("sk-proj", json.dumps(body), "送出前要遮蔽")
+
+    def test_anthropic(self):
+        import datetime as dt
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        r = self.run_script("--date", dt.date.today().isoformat(), "--provider", "anthropic", "--base-url", base,
+                            "--model", "claude-haiku-5-5", key=self.KEY)
+        md = self.check_summary_ok(r)
+        self.assertIn("Claude", md)
+        h = FakeOllama.headers_seen[0]
+        self.assertEqual(h["path"], "/v1/messages")
+        self.assertEqual(h["x-api-key"], self.KEY)
+        self.assertEqual(h["anthropic-version"], "2023-06-01")
+        body = FakeOllama.prompts[0]
+        self.assertIn("編號", body["system"])
+        self.assertNotIn("sk-proj", json.dumps(body))
+
+    def test_cloud_needs_permission(self):
+        import datetime as dt
+        r = self.run_script("--date", dt.date.today().isoformat(), "--provider", "openai",
+                            "--base-url", "https://api.example.com/v1", key=self.KEY)
+        self.assertNotEqual(r.returncode, 0)
+        status = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(status["status"], "error")
+        self.assertIn("雲端", status["message"])
+        self.assertNotIn(self.KEY, r.stdout + r.stderr)
+
+    def test_bad_key_error_hides_key(self):
+        import datetime as dt
+        FakeOllama.reject = True
+        base = f"http://127.0.0.1:{self.server.server_port}/v1"
+        r = self.run_script("--date", dt.date.today().isoformat(), "--provider", "openai", "--base-url", base, key=self.KEY)
+        self.assertNotEqual(r.returncode, 0)
+        status = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertIn("401", status["message"])
+        self.assertIn("API key", status["message"])
+        self.assertNotIn(self.KEY, r.stdout + r.stderr, "伺服器把 key 寫進錯誤訊息時也要蓋掉")
+
+    def test_test_connection(self):
+        base = f"http://127.0.0.1:{self.server.server_port}/v1"
+        r = self.run_script("--provider", "openai", "--base-url", base, "--test-connection")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("可以用", json.loads(r.stdout.strip().splitlines()[-1])["message"])
+        self.assertEqual(len(FakeOllama.prompts), 1, "測試連線只送一次，不讀資料庫")
 
     def test_wrong_db(self):
         r = self.run_script("--date", "2026-12-23", "--db", str(self.tmp / "nope.sqlite"))

@@ -21,6 +21,59 @@
 
   const dirty = $derived(JSON.stringify(s) !== JSON.stringify(saved));
 
+  // 模型服務
+  const PROVIDERS = [
+    { id: "ollama", name: "本機 Ollama", url: "http://localhost:11434", model: "qwen2.5:7b" },
+    { id: "openai", name: "OpenAI 相容 API（vLLM、LM Studio、OpenRouter、OpenAI）", url: "https://api.openai.com/v1", model: "例如 qwen3.8-flash-next" },
+    { id: "anthropic", name: "Claude（Anthropic API）", url: "https://api.anthropic.com", model: "例如 claude-haiku-5-5" },
+  ] as const;
+  const prov = $derived(PROVIDERS.find((p) => p.id === s?.llm_provider) ?? PROVIDERS[0]);
+  let isLocal = $state(true);
+  let hasKey = $state(false);
+  let keyInput = $state("");
+  let keyMsg = $state("");
+  let testMsg = $state("");
+  let testOk = $state(false);
+  let testing = $state(false);
+
+  $effect(() => {
+    if (!s) return;
+    const p = s.llm_provider;
+    const u = s.llm_base_url;
+    testMsg = "";
+    api.llmIsLocal(p, u).then((v) => (isLocal = v)).catch(() => (isLocal = false));
+    if (p === "ollama") hasKey = false;
+    else api.llmKeyStatus(p).then((v) => (hasKey = v)).catch(() => (hasKey = false));
+  });
+
+  async function saveKey(clear = false) {
+    if (!s) return;
+    keyMsg = "";
+    try {
+      await api.llmSetKey(s.llm_provider, clear ? "" : keyInput.trim());
+      keyInput = "";
+      hasKey = !clear;
+      keyMsg = clear ? "已從鑰匙圈刪除" : "已存進鑰匙圈";
+    } catch (e) {
+      keyMsg = String(e);
+    }
+  }
+
+  async function testLlm() {
+    if (!s) return;
+    testing = true;
+    testMsg = "";
+    try {
+      testMsg = await api.llmTest($state.snapshot(s) as Settings);
+      testOk = true;
+    } catch (e) {
+      testMsg = String(e);
+      testOk = false;
+    } finally {
+      testing = false;
+    }
+  }
+
   onMount(async () => {
     try {
       s = await api.getSettings();
@@ -230,7 +283,23 @@
     <div class="fields">
       <label class="check"><input type="checkbox" bind:checked={s.summary_auto} /> 每天自動產生</label>
       <label>時間 <input type="time" bind:value={s.summary_time} /></label>
-      <label>本機模型（Ollama） <input bind:value={s.summary_model} /></label>
+      <label>模型服務
+        <select bind:value={s.llm_provider}>
+          {#each PROVIDERS as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+        </select>
+      </label>
+      <label>服務網址 <input placeholder={prov.url} bind:value={s.llm_base_url} /></label>
+      <label>模型名稱 <input placeholder={prov.model} bind:value={s.summary_model} /></label>
+      {#if s.llm_provider !== "ollama"}
+        <label class="wide">API key
+          <span class="row">
+            <input type="password" autocomplete="off" placeholder={hasKey ? "已存在鑰匙圈（要換再填）" : "沒有 key 的服務可以空白"} bind:value={keyInput} />
+            <button type="button" class="btn" disabled={!keyInput.trim()} onclick={() => saveKey()}>存進鑰匙圈</button>
+            {#if hasKey}<button type="button" class="btn" onclick={() => saveKey(true)}>刪除</button>{/if}
+          </span>
+        </label>
+      {/if}
+      <label>看圖模型 <input placeholder="空白：不描述圖片" bind:value={s.vision_model} /></label>
       <label>日報資料夾 <input placeholder="~/Documents/pastes-daily" bind:value={s.summary_out_dir} /></label>
       <label>python3 路徑 <input placeholder="自動尋找" bind:value={s.python_path} /></label>
       <label>總結的做法
@@ -241,6 +310,19 @@
         </select>
       </label>
     </div>
+    <div class="row">
+      <button type="button" class="btn" disabled={testing} onclick={testLlm}>{testing ? "測試中…" : "測試連線"}</button>
+      {#if testMsg}<span class={testOk ? "ok" : "bad"} role="status">{testMsg}</span>{/if}
+      {#if keyMsg}<span class="hint" role="status">{keyMsg}</span>{/if}
+    </div>
+    {#if !isLocal}
+      <p class="hint warn">這個網址是<strong>雲端服務</strong>：剪貼簿內容會送出這台電腦。</p>
+    {/if}
+    <label class="check"><input type="checkbox" bind:checked={s.llm_allow_cloud} /> 允許把剪貼簿內容送到雲端模型</label>
+    {#if s.llm_allow_cloud}
+      <p class="hint warn">送出前會遮蔽密碼、API key 等敏感字串，但遮蔽靠規則比對，抓不到每一種敏感內容。「不寫進日報的 App」的內容不會送。</p>
+    {/if}
+    <p class="hint">本機與內網的網址（localhost、192.168.*、10.*、*.local 等）不受這個開關限制。API key 存在 macOS 鑰匙圈，不放進資料庫、日報或匯出檔。</p>
     <p class="hint">「自動」先直接總結；日報裡帶來源編號的要點不到八成時，改用「先分群再總結」重寫一次（多花一次模型時間），每一點都能點回原始片段。</p>
     <p class="hint">App 開著時才會自動產生；Mac 在那個時間睡著的話，下次開 App 會補做前一天。送給模型前會再遮蔽一次敏感字串。</p>
   </section>
@@ -304,6 +386,8 @@
   .chips button { border: 0; background: var(--bg-muted); border-radius: 999px; width: 24px; height: 24px; }
   .savebar { position: sticky; bottom: 0; z-index: 2; background: var(--bg); padding: 12px 0; display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); box-shadow: 0 -8px 12px -10px rgba(0, 0, 0, 0.25); }
   .ok { color: #15803d; font-size: 13px; }
+  label.wide { grid-column: 1 / -1; }
+  .hint.warn { color: var(--danger); }
   .bad { color: var(--danger); font-size: 13px; }
   .note { border: 1px solid var(--border); background: var(--bg-soft); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 8px; }
   .note.danger { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }

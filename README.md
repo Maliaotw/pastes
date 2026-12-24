@@ -7,7 +7,7 @@
 - **快速面板**：在任何 App 按 ⇧⌘V，打字就搜尋，↵ 直接貼回原本的 App。
 - **什麼都存**：文字、程式碼、連結、顏色、圖片、檔案路徑；同內容只存一份。
 - **隱私預設開啟**：密碼管理器不記錄、API key 等敏感字串遮蔽顯示、可暫停、可刪最近幾分鐘。
-- **每日總結**：用本機 Ollama 寫日報，每一點都能點回原始片段。資料不離開這台電腦。
+- **每日總結**：用模型寫日報，每一點都能點回原始片段。預設本機 Ollama；也能接內網的 vLLM 等 OpenAI 相容服務，或 Claude、OpenAI 等雲端服務（雲端要自己打開，預設不送）。
 - **整理與回顧**（第二期）：時間軸依天瀏覽、釘選分組、截圖裡的字也搜得到（macOS 內建文字辨識）、⌘K 動作選單、Space 大預覽、匯出 Markdown 與 JSON。
 - **釘到螢幕**（第二期）：選一張截圖按 ⌘T，變成浮在最上層的小視窗，照著設計稿寫畫面時很方便。
 
@@ -132,7 +132,15 @@ npm run tauri build
 
 App 開著時，每天 23:50（可在設定改）自動整理當天複製過的內容，寫成 `~/Documents/pastes-daily/YYYY-MM-DD.md`，主視窗直接顯示。Mac 在那個時間睡著或 App 沒開，下次開 App 會補做前一天。也可以隨時在主視窗按「現在產生」。
 
-需要：
+模型服務在設定頁「每日總結」選：
+
+- **本機 Ollama**（預設）：要先裝好，見下面。
+- **OpenAI 相容 API**：填服務網址與模型名稱，例如內網 spark 的 vLLM、LM Studio、OpenRouter、OpenAI。重的推論可以不在 Mac 上跑。
+- **Claude（Anthropic API）**：填模型名稱與 API key。
+
+API key 按「存進鑰匙圈」存在 macOS 鑰匙圈，不放進資料庫、日報或匯出檔。「測試連線」送一句話確認能用。本機與內網的網址（localhost、192.168.*、10.*、*.local 等）直接可用；其他網址算雲端，要勾「允許把剪貼簿內容送到雲端模型」才會送，日報檔頭會註明用了哪個服務。「看圖模型」填了才會描述截圖。
+
+用本機 Ollama 的話需要：
 
 ```sh
 brew install ollama
@@ -152,6 +160,8 @@ ollama pull qwen2.5:7b  # 約 4.7 GB；記憶體 16 GB 以上可改 qwen2.5:14b�
 python3 scripts/pastes_daily.py --dry-run              # 看要送給模型的內容（已遮蔽）
 python3 scripts/pastes_daily.py --date 2026-12-22      # 產生某一天
 python3 scripts/pastes_daily.py --source maccy         # 還是可以讀 Maccy 的資料庫
+python3 scripts/pastes_daily.py --provider openai --base-url http://127.0.0.1:8099/v1 --model qwen3.8-flash-next --test-connection
+PASTES_LLM_API_KEY=… python3 scripts/pastes_daily.py --provider anthropic --model claude-haiku-5-5 --allow-cloud
 ```
 
 `--source pastes` 是預設（有 `~/.pastes/pastes.sqlite` 時）。這個來源預設不再把原文封存到 `~/.pastes/YYYYMMDD/`，因為新版自己有資料庫和保留天數；要封存加 `--archive`。
@@ -190,7 +200,7 @@ launchctl unload ~/Library/LaunchAgents/local.pastes-daily.plist
 2. **授權與貼上**：⇧⌘V →「給權限」→ 在系統設定打開 pastes → 回到備忘錄，⇧⌘V、↓、↵：倒數第二筆貼進去，沒有明顯延遲。在面板搜尋框打注音：選字窗看得到、沒被面板蓋住。（權限開著卻沒效果時，在輔助使用清單把 pastes 移除再加回。）
 3. **截圖與全螢幕**：⌃⇧⌘4 框一段中文 → 把 VS Code 切成全螢幕 → ⇧⌘V：那張縮圖標「截」，搜尋圖裡的字找得到；按 ⌘T：釘圖出現在全螢幕上，拖曳、滾輪縮放、雙擊關閉。
 4. **滑鼠拖曳**：主視窗 ⌘3，用滑鼠把一個釘選拖進別的分組。
-5. **日報模型**：設定頁「本機模型（Ollama）」改成已經有的模型（例如 `qwen3-coder:30b`），或 `ollama pull qwen2.5:7b`（4.7 GB）。
+5. **日報模型**：設定頁「每日總結」選模型服務。建議「OpenAI 相容 API」、網址 `http://127.0.0.1:8099/v1`（這台的 llm-pool，送到 spark）、模型 `qwen3.8-flash-next`，按「測試連線」再「儲存設定」。
 
 有問題的話，把那一步和畫面告訴我。
 
@@ -309,7 +319,7 @@ cargo run --release -p pastes-core --bin pastes-cli -- bench 100000
 
 `pastes-cli` 也可以 `import`、`stats`、`add`、`add-image 圖片 [--shot]`（驗證用）、`days`（有紀錄的日子）、`export [日期] [--json] [--raw]`，加 `--home 資料夾` 指定資料位置。
 
-`scripts/verify/verify-local.sh` 在自己的 Mac 上跑驗收（先 `npm run tauri build -- --bundles app` 與 `cargo build --release -p pastes-core --bin pastes-cli`）。不需要輔助使用權限：資料放暫存資料夾（`PASTES_HOME`），用具名剪貼簿（`PASTES_PASTEBOARD`），用 App 的驗證通道（`PASTES_VERIFY_CMDS`，見 `src-tauri/src/verify.rs`）代替快捷鍵與選單列，用短暫執行的測試 App 模擬截圖程式（`PASTES_SCREENSHOT_BUNDLES`）。全螢幕那兩項會開一個測試視窗切成全螢幕約 10 秒；你正在用別的 App 時 macOS 不讓它到前景，這兩項記成 skip。設 `PASTES_V1_CLI` 指向第一期（commit 22b49ea）建出來的 pastes-cli 時，多跑一項「第一期資料庫升級」；設 `PASTES_VERIFY_MODEL` 為本機 Ollama 有的模型時，多跑一項「日報頁現在產生」（呼叫模型一次）。驗證通道的 `js <視窗> <程式碼>` 在面板或主視窗的網頁裡執行 JavaScript，用來按按鈕、送按鍵給網頁。`scripts/verify/verify-macos.sh` 會改系統權限資料庫、清掉 `~/.pastes`，只在 GitHub 的 macOS 機器上跑。
+`scripts/verify/verify-local.sh` 在自己的 Mac 上跑驗收（先 `npm run tauri build -- --bundles app` 與 `cargo build --release -p pastes-core --bin pastes-cli`）。不需要輔助使用權限：資料放暫存資料夾（`PASTES_HOME`），用具名剪貼簿（`PASTES_PASTEBOARD`），用 App 的驗證通道（`PASTES_VERIFY_CMDS`，見 `src-tauri/src/verify.rs`）代替快捷鍵與選單列，用短暫執行的測試 App 模擬截圖程式（`PASTES_SCREENSHOT_BUNDLES`）。全螢幕那兩項會開一個測試視窗切成全螢幕約 10 秒；你正在用別的 App 時 macOS 不讓它到前景，這兩項記成 skip。設 `PASTES_V1_CLI` 指向第一期（commit 22b49ea）建出來的 pastes-cli 時，多跑一項「第一期資料庫升級」；設 `PASTES_VERIFY_MODEL` 為本機 Ollama 有的模型時，多跑一項「日報頁現在產生」（呼叫模型一次）。模型服務那幾項（P3-llm）用 `scripts/verify/fake_llm.py` 在本機起假的服務、用暫存鑰匙圈（`PASTES_KEYCHAIN`）存 API key，不碰登入鑰匙圈。驗證通道的 `js <視窗> <程式碼>` 在面板或主視窗的網頁裡執行 JavaScript，用來按按鈕、送按鍵給網頁。`scripts/verify/verify-macos.sh` 會改系統權限資料庫、清掉 `~/.pastes`，只在 GitHub 的 macOS 機器上跑。
 
 `scripts/verify/verify_linux.py` 在 Linux 虛擬螢幕上實際開 App、用 xclip 複製文字與圖片，檢查第二期審查修掉的問題沒有回來（需要 Xvfb、xclip、ImageMagick、tesseract），結果寫成一份 Markdown。
 

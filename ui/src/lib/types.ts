@@ -101,6 +101,14 @@ export interface Settings {
   summary_auto: boolean;
   summary_time: string;
   summary_model: string;
+  /** 日報用的模型服務 */
+  llm_provider: "ollama" | "openai" | "anthropic";
+  /** 服務網址；空字串用預設值 */
+  llm_base_url: string;
+  /** 允許送到雲端模型（預設關） */
+  llm_allow_cloud: boolean;
+  /** 看圖模型；空字串不描述圖片 */
+  vision_model: string;
   summary_out_dir: string;
   python_path: string;
   panel_limit: number;

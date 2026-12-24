@@ -333,6 +333,36 @@ pub fn summary_get(state: State<AppState>, date: String) -> Res<SummaryInfo> {
     Ok(info)
 }
 
+/// 這種模型服務的 API key 有沒有存在鑰匙圈（不回傳 key 本身）。
+#[tauri::command]
+pub fn llm_key_status(provider: String) -> Res<bool> {
+    Ok(crate::keychain::get(&provider).is_some())
+}
+
+/// 存 API key 到鑰匙圈；空字串表示刪掉。
+#[tauri::command]
+pub fn llm_set_key(provider: String, key: String) -> Res<()> {
+    if !pastes_core::llm::PROVIDERS.contains(&provider.as_str()) || provider == "ollama" {
+        return Err("這種服務不用 API key".into());
+    }
+    crate::keychain::set(&provider, &key)
+}
+
+/// 用畫面上的設定（還沒存也可以）測試模型服務。
+#[tauri::command]
+pub async fn llm_test(app: AppHandle, settings: Settings) -> Res<String> {
+    let settings = settings.sanitized();
+    tauri::async_runtime::spawn_blocking(move || summary::test_connection(&app, &settings))
+        .await
+        .map_err(err)?
+}
+
+/// 這個網址算不算本機或內網（設定頁用來提示「這是雲端」）。
+#[tauri::command]
+pub fn llm_is_local(provider: String, base_url: String) -> Res<bool> {
+    Ok(pastes_core::llm::is_local(&pastes_core::llm::effective_base_url(&provider, &base_url)))
+}
+
 #[tauri::command]
 pub fn summary_run(app: AppHandle, date: String) -> Res<()> {
     summary::run(app, date)

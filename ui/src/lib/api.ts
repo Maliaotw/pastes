@@ -33,6 +33,10 @@ export const api = {
   importLegacy: (path?: string) => call<ImportStats>("import_legacy", { path: path ?? null }),
   summaryGet: (date: string) => call<SummaryInfo>("summary_get", { date }),
   summaryRun: (date: string) => call<void>("summary_run", { date }),
+  llmKeyStatus: (provider: string) => call<boolean>("llm_key_status", { provider }),
+  llmSetKey: (provider: string, key: string) => call<void>("llm_set_key", { provider, key }),
+  llmTest: (settings: Settings) => call<string>("llm_test", { settings }),
+  llmIsLocal: (provider: string, baseUrl: string) => call<boolean>("llm_is_local", { provider, baseUrl }),
   revealInFinder: (path: string) => call<void>("reveal_in_finder", { path }),
   // 第二期
   setShot: (id: number, shot: boolean) => call<void>("set_shot", { id, shot }),

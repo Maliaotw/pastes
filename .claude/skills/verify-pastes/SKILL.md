@@ -11,7 +11,7 @@ description: 驗證 pastes 在 macOS 上真的能用。改了 src-tauri、ui、c
 
 驗證腳本會改系統的輔助使用權限資料庫、清掉 `~/.pastes`，所以**只在 GitHub Actions 的 macOS 機器上跑**，不要在使用者自己的 Mac 上跑。
 
-1. 把改動推到 GitHub 分支，workflow `verify-macos` 會自動在 macos-15、macos-26、macos-15-intel 各跑一次（也可以手動 `workflow_dispatch`）。
+1. 2026-12-23 起不再自動執行（穩定期改在實機驗收）。要跑時到 GitHub 的 Actions 頁面，對 workflow `verify-macos` 按 Run workflow，會在 macos-15、macos-26、macos-15-intel 各跑一次。arm64 機器常排不到，一輪要等很久。
 2. 等跑完，用 `gh api repos/Maliaotw/pastes/actions/runs?branch=<分支>` 找到這次執行，看每台機器的 Summary 表格。
 3. 下載 artifact `verify-<機器>`：`results.tsv`（逐項結果）、`shots/`（截圖）、`verify.log`、`app.err`、`pastes.sqlite`。
 4. 每個 fail 先看截圖和 `verify.log` 確定是 App 的問題還是驗證腳本的問題，再修。修 App 的 bug 要找到最早出錯的地方（Fix Root Causes），不要改腳本把它變成 pass。

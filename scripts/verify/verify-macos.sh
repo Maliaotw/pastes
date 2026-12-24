@@ -422,7 +422,7 @@ if [ -s "$OUTMD" ] && echo "$st" | grep -q '^ok'; then
 else fail 23 "日報狀態「${st}」，檔案 $( [ -f "$OUTMD" ] && echo 有 || echo 沒有 )"; fi
 
 pkill -x ollama 2>/dev/null; pkill -f "ollama serve" 2>/dev/null; sleep 2
-"$H" ax-press "$BID" 每日總結 2>>"$LOG"; sleep 0.5   # 確定在日報頁（側欄按鈕）
+"$H" ax-press "$BID" 每日總結 2>>"$LOG"; sleep 1  # 確定還在每日總結頁
 "$H" ax-press "$BID" 重新產生 2>>"$LOG" || "$H" ax-press "$BID" 現在產生 2>>"$LOG"
 err=""
 for _ in $(seq 1 45); do err=$("$H" ax-find "$BID" 連不到 Ollama 2>>"$LOG") && break; sleep 2; done

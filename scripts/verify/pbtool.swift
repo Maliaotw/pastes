@@ -11,6 +11,9 @@
 //   pbtool <名稱> slow 毫秒 文字            先清空，隔一段時間才寫入（重現「清空後、寫入前」被讀到）
 //   pbtool <名稱> clear                     只清空
 //   pbtool <名稱> count                     changeCount
+//   pbtool <名稱> load 內容.json            照 JSON 寫入任意多個項目與格式（模擬 Excel、Word、VS Code…）
+//                                          [{"格式": {"text": "…"} | {"file": "路徑"} | {"b64": "…"}}, …] 一個物件一個項目
+//   pbtool <名稱> dump                      印出所有項目的格式、大小、雜湊（JSON），用來比對貼回去有沒有走樣
 
 import AppKit
 
@@ -50,6 +53,39 @@ case "slow":
     pb.clearContents()
     Thread.sleep(forTimeInterval: ms / 1000)
     pb.setString(rest.dropFirst().joined(separator: " "), forType: .string)
+case "load":
+    guard let path = rest.first, let raw = FileManager.default.contents(atPath: path),
+          let arr = try? JSONSerialization.jsonObject(with: raw) as? [[String: [String: String]]] else { die("load <內容.json>") }
+    pb.clearContents()
+    var items: [NSPasteboardItem] = []
+    for obj in arr {
+        let item = NSPasteboardItem()
+        for (ty, v) in obj {
+            var data: Data?
+            if let t = v["text"] { data = t.data(using: .utf8) }
+            else if let f = v["file"] { data = FileManager.default.contents(atPath: f) }
+            else if let b = v["b64"] { data = Data(base64Encoded: b) }
+            guard let d = data else { die("讀不到 \(ty)") }
+            item.setData(d, forType: NSPasteboard.PasteboardType(ty))
+        }
+        items.append(item)
+    }
+    if !pb.writeObjects(items) { die("寫入失敗") }
+case "dump":
+    var out: [[String: Any]] = []
+    for item in pb.pasteboardItems ?? [] {
+        var types: [String: Any] = [:]
+        for ty in item.types {
+            let d = item.data(forType: ty) ?? Data()
+            // 只要能比對內容有沒有變：FNV-1a 64 位元
+            var f: UInt64 = 0xcbf29ce484222325
+            for b in d { f ^= UInt64(b); f = f &* 0x100000001b3 }
+            types[ty.rawValue] = ["size": d.count, "hash": String(format: "%016llx", f)]
+        }
+        out.append(types)
+    }
+    let j = try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
+    print(String(data: j, encoding: .utf8)!)
 case "clear":
     pb.clearContents()
 case "count":

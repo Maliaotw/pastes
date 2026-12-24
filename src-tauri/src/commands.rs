@@ -156,8 +156,6 @@ pub fn delete_clip(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
 
 #[tauri::command]
 pub fn delete_recent(app: AppHandle, state: State<AppState>, minutes: i64) -> Res<usize> {
-    let store = state.store();
-    drop(store);
     let mut store = state.store();
     let n = store.delete_recent(minutes).map_err(err)?;
     // 刪掉的可能有今天寫了備註的

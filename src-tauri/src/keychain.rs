@@ -2,6 +2,7 @@
 //! 用系統內建的 /usr/bin/security：存的時候 key 從標準輸入傳進去（`security -i`），不會出現在程序參數裡。
 //! 環境變數 PASTES_KEYCHAIN 指定另一個鑰匙圈檔案（驗證用，不動使用者的登入鑰匙圈）。
 
+#[cfg(target_os = "macos")]
 const SERVICE: &str = "tw.maliao.pastes.llm";
 
 #[cfg(target_os = "macos")]
@@ -10,6 +11,8 @@ fn keychain_arg() -> Option<String> {
 }
 
 /// key 只能是可見的 ASCII、不能有引號、反斜線、空白（API key 都是這樣；也讓 `security -i` 的指令列不會被拆錯）。
+// 其他系統沒有鑰匙圈，只有測試用到
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 512 && key.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\' && b != b'\'')
 }

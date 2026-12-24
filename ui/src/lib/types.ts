@@ -39,6 +39,10 @@ export interface Clip {
   /** 使用者寫在這一筆上的備註（第四期） */
   note?: string | null;
   note_at?: number | null;
+  /** 存了剪貼簿原樣時的項目數（多選兩張圖是 2）；0 表示沒有原樣 */
+  item_count?: number;
+  /** 原樣沒存的原因（例如超過每筆上限） */
+  raw_note?: string | null;
 }
 
 export interface PinGroup {

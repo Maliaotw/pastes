@@ -578,3 +578,86 @@ fn migrates_v2_database_adds_note_columns() {
     drop(s);
     Store::open(d.path()).unwrap();
 }
+
+fn raw_cap(text: &str, extra: &[(&str, &[u8])], at: i64) -> Capture {
+    let mut c = text_cap_raw(text, at);
+    c.raw[0].extend(extra.iter().map(|(t, d)| (t.to_string(), d.to_vec())));
+    c
+}
+
+fn text_cap_raw(text: &str, at: i64) -> Capture {
+    let mut c = self::text(text, "Excel", at);
+    c.raw = vec![vec![("public.utf8-plain-text".into(), text.as_bytes().to_vec())]];
+    c
+}
+
+#[test]
+fn raw_formats_roundtrip_and_latest_wins() {
+    let (d, mut s) = store();
+    let t0 = now_ms() - 10_000;
+    // 結尾帶換行與 CRLF 的表格：文字照原樣存，原生格式一起存
+    let tsv = "品項\t數量\r\n咖啡\t3\r\n";
+    let id = s.record(&raw_cap(tsv, &[("com.microsoft.Biff12", &[1, 2, 3]), ("public.html", b"<table></table>")], t0), MB).unwrap().id;
+    let p = s.payload(id).unwrap();
+    assert_eq!(p.text.as_deref(), Some(tsv), "文字原樣，不砍結尾換行");
+    assert_eq!(p.raw.len(), 1);
+    assert_eq!(p.raw[0].iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["public.utf8-plain-text", "com.microsoft.Biff12", "public.html"]);
+    assert_eq!(p.raw[0][1].1, vec![1, 2, 3]);
+    let v = s.get(id).unwrap().unwrap();
+    assert_eq!((v.item_count, v.raw_note.clone()), (1, None));
+    assert_eq!(v.title, "品項\t數量", "列表標題照舊");
+    assert!(v.image.is_none() && !v.has_rich, "原樣不會被當成圖片或基本富文本");
+    // 同一段文字（只差結尾換行）從 Numbers 再複製：還是同一筆，格式換成這一次的，舊檔刪掉
+    let old_files: Vec<String> = s.conn().prepare("SELECT path FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:%'").unwrap()
+        .query_map([id], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+    let again = s.record(&raw_cap("品項\t數量\r\n咖啡\t3", &[("com.apple.iWork.TSPNativeData", &[9; 10])], t0 + 1000), MB).unwrap();
+    assert_eq!((again.id, again.is_new), (id, false));
+    let p = s.payload(id).unwrap();
+    assert_eq!(p.raw[0].iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["public.utf8-plain-text", "com.apple.iWork.TSPNativeData"]);
+    assert!(old_files.iter().all(|f| !std::path::Path::new(f).exists()), "舊的原樣檔案刪掉了");
+    // 刪除紀錄：原樣檔案一起刪
+    let files: Vec<String> = s.conn().prepare("SELECT path FROM blobs WHERE clip_id = ?1").unwrap()
+        .query_map([id], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+    s.delete(id).unwrap();
+    assert!(files.iter().all(|f| !std::path::Path::new(f).exists()));
+    drop(d);
+}
+
+#[test]
+fn raw_multiple_items_and_size_limit() {
+    let (_d, mut s) = store();
+    let t0 = now_ms() - 10_000;
+    // 兩張圖片（多選）：都存，項目數 2
+    let mut c = Capture { image: Some(ImageData { bytes: png(20, 20), format: "png".into() }), types: vec!["public.png".into()], at_ms: t0, ..Default::default() };
+    c.raw = vec![vec![("public.png".into(), png(20, 20))], vec![("com.compuserve.gif".into(), b"GIF89a....".to_vec())]];
+    let id = s.record(&c, MB).unwrap().id;
+    let p = s.payload(id).unwrap();
+    assert_eq!(p.raw.len(), 2);
+    assert_eq!(p.raw[1][0].0, "com.compuserve.gif");
+    assert_eq!(s.get(id).unwrap().unwrap().item_count, 2);
+    assert!(p.png.is_some(), "基本格式照樣有，預覽與文字辨識用");
+    // 超過每筆上限：不存原樣，記下原因，貼上用基本格式
+    let big = vec![7u8; 2 * MB];
+    let id2 = s.record(&raw_cap("大表格", &[("com.microsoft.Biff12", &big)], t0 + 1000), MB).unwrap().id;
+    let v = s.get(id2).unwrap().unwrap();
+    assert_eq!(v.item_count, 0);
+    assert!(v.raw_note.as_deref().unwrap().contains("超過每筆上限"), "{:?}", v.raw_note);
+    let p = s.payload(id2).unwrap();
+    assert!(p.raw.is_empty());
+    assert_eq!(p.text.as_deref(), Some("大表格"));
+    // 原樣檔案被刪掉（例如手動清資料夾）：整份不用，改用基本格式
+    let f: String = s.conn().query_row("SELECT path FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:1:%'", [id], |r| r.get(0)).unwrap();
+    std::fs::remove_file(f).unwrap();
+    assert!(s.payload(id).unwrap().raw.is_empty());
+}
+
+#[test]
+fn raw_type_filter() {
+    use crate::model::keep_raw_type;
+    for t in ["public.utf8-plain-text", "com.microsoft.Biff12", "com.apple.flat-rtfd", "dyn.ah62d4rv4gu8yc6durvwwaznwmuuha2pxsvw0e55bsmwca7d3sbwu"] {
+        assert!(keep_raw_type(t), "{t}");
+    }
+    for t in ["org.nspasteboard.source", "org.nspasteboard.TransientType", "public.utf16-external-plain-text", "com.apple.pasteboard.promised-file-url", "com.apple.NSFilePromiseItemMetaData"] {
+        assert!(!keep_raw_type(t), "{t}");
+    }
+}

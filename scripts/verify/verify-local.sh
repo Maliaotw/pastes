@@ -496,6 +496,46 @@ BH=$OUT/work/bench; mkdir -p "$BH"
 worst=$(grep '^搜尋' "$OUT/bench.txt" | awk '{print $(NF-1)}' | sort -n | tail -1)
 if [ -n "$worst" ] && awk -v w="$worst" 'BEGIN{exit !(w < 100)}'; then pass P1-27 "10 萬筆搜尋最慢 ${worst} ms（目標 100 ms 以內）"; else fail P1-27 "最慢 ${worst:-?} ms：$(tr '\n' ' ' <"$OUT/bench.txt")"; fi
 
+# ---------- 格式相容：各 App 的剪貼簿格式，從 pastes 貼回去要每個格式都一樣 ----------
+FX=$OUT/work/fx; mkdir -p "$FX"; SRC=$FIX/wrapped_token.png
+cp "$SRC" "$FX/a.png"; sips -s format png -Z 40 "$SRC" --out "$FX/b.png" >/dev/null
+for f in jpeg:a.jpg gif:a.gif tiff:a.tiff pdf:a.pdf; do sips -s format "${f%%:*}" "$SRC" --out "$FX/${f#*:}" >/dev/null 2>&1; done
+python3 "$HERE/format_cases.py" "$FX" >/dev/null
+fmt_cmp() { python3 - "$1" "$2" <<'PY'
+import json,sys
+o=json.loads(sys.argv[1]); a=json.loads(sys.argv[2]) if sys.argv[2].startswith("[") else []
+SKIP={"public.utf16-external-plain-text","org.nspasteboard.source"}
+bad=[]
+if len(o)!=len(a): bad.append(f"項目 {len(o)}→{len(a)}")
+for i,item in enumerate(o):
+    ai=a[i] if i<len(a) else {}
+    for ty,v in item.items():
+        if ty in SKIP: continue
+        if ty not in ai: bad.append(f"少了 {ty}")
+        elif ai[ty]["hash"]!=v["hash"]: bad.append(f"{ty} 變了")
+n=sum(1 for item in o for t in item if t not in SKIP)
+print(("ok " if not bad else "bad ")+f"{len(o)} 個項目、{n} 種格式" + ("" if not bad else "：" + "、".join(bad)))
+PY
+}
+fmt_paste() { vjs panel "await window.__TAURI_INTERNALS__.invoke(\"paste\",{id:$1,mode:\"copy\"}); return 1" >/dev/null; sleep 0.3; }
+for j in "$FX"/json/*.json; do
+  name=$(basename "$j" .json); no=${name%% *}; t0=$(nowms)
+  P load "$j"; orig=$(P dump)
+  id=""; for _ in $(seq 1 40); do id=$(sql "select id from clips where last_seen>=$t0 order by last_seen desc limit 1"); [ -n "$id" ] && break; sleep 0.1; done
+  if [ -z "$id" ]; then fail "FMT-$no" "${name#* }：pastes 沒記下來"; continue; fi
+  fmt_paste "$id"; r=$(fmt_cmp "$orig" "$(P dump)")
+  case "$r" in ok*) pass "FMT-$no" "${name#* }：從 pastes 貼回，${r#ok } 都跟原本一樣";; *) fail "FMT-$no" "${name#* }：${r#bad }";; esac
+done
+# FMT-big 原生格式超過每筆上限（預設 20 MB）：只留基本格式，畫面註明；貼上照樣有文字與表格
+dd if=/dev/urandom of="$FX/big.bin" bs=1m count=40 2>/dev/null
+python3 -c 'import json,sys; json.dump([{"public.utf8-plain-text":{"text":"大表格\t1\n"},"public.html":{"text":"<table><tr><td>大表格</td></tr></table>"},"com.microsoft.Biff12":{"file":sys.argv[1]}}],open(sys.argv[2],"w"))' "$FX/big.bin" "$FX/big.json"
+t0=$(nowms); P load "$FX/big.json"
+id=""; for _ in $(seq 1 60); do id=$(sql "select id from clips where last_seen>=$t0 order by last_seen desc limit 1"); [ -n "$id" ] && break; sleep 0.2; done
+note=$(sql "select coalesce(raw_note,'') from clips where id=${id:-0}"); fmt_paste "${id:-0}"; after=$(P dump)
+if [ -n "$id" ] && case "$note" in *超過每筆上限*) true;; *) false;; esac && echo "$after" | grep -q '"public.html"' && echo "$after" | grep -q '"public.utf8-plain-text"' && ! echo "$after" | grep -q Biff12; then
+  pass FMT-big "40 MB 的 Excel 原生格式超過每筆上限：只留基本格式並註明（${note%%，只留*}），貼上照樣有文字與 HTML 表格"
+else fail FMT-big "紀錄 ${id:-沒有}，原因「${note}」，貼回 ${after:0:200}"; fi
+
 # P3-pin-restore 結束再打開：開著的釘圖放回原位，透明度也一樣
 saved=$(vcmd pins); saved=${saved#*saved=}; k=$(echo "$saved" | grep -o '"id"' | wc -l | tr -d ' ')
 vcmd quit >/dev/null; for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done

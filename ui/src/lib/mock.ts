@@ -44,7 +44,7 @@ let clips: Clip[] = [
   clip(10, "code", "docker compose -f docker-compose.dev.yml up -d", "iTerm2", 1500, { pinned: true, pin_slot: 2, pin_group: 1, pin_group_name: "RMS" }),
   clip(14, "code", "kubectl -n rms logs deploy/rms-web --tail=200", "iTerm2", 1900, { pinned: true, pin_slot: 3, pin_group: 1, pin_group_name: "RMS" }),
   clip(11, "text", "收到，我這邊確認後再回覆你。", "LINE", 1600, { pinned: true, pin_slot: 4, pin_group: 2, pin_group_name: "常用回覆" }),
-  clip(1, "code", "kubectl -n demo rollout restart deploy/web", "iTerm2", 3, { copy_count: 4, note: "部署卡住時先跑這個", note_at: now - 2 * min }),
+  clip(1, "code", "kubectl -n demo rollout restart deploy/web", "iTerm2", 3, { copy_count: 4, item_count: 1, note: "部署卡住時先跑這個", note_at: now - 2 * min }),
   clip(2, "text", "明天 10 點跟 PM 對報表的匯出欄位", "Slack", 12, { has_rich: true }),
   clip(3, "image", "", "Chrome", 25, {
     image: { path: svg(1440, 900), thumb: svg(256, 160), width: 1440, height: 900, bytes: 312_000 },

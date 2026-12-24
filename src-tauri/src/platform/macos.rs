@@ -99,7 +99,35 @@ pub fn read_capture() -> Capture {
             cap.rtf = data_for(&pb, T_RTF);
         }
     }
+    cap.raw = read_raw(&pb);
     cap
+}
+
+/// 剪貼簿原樣：每個項目的每種格式。Excel 一次複製很大的範圍時，讀所有格式會逼它當場產生，
+/// 可能要好幾秒，所以量時間，超過 1 秒記在 log。
+fn read_raw(pb: &NSPasteboard) -> Vec<Vec<(String, Vec<u8>)>> {
+    let t0 = std::time::Instant::now();
+    let mut out = Vec::new();
+    let Some(items) = (unsafe { pb.pasteboardItems() }) else { return out };
+    for item in items.iter() {
+        let mut formats = Vec::new();
+        for ty in unsafe { item.types() }.iter() {
+            let name = ty.to_string();
+            if !pastes_core::model::keep_raw_type(&name) {
+                continue;
+            }
+            if let Some(d) = unsafe { item.dataForType(&ty) } {
+                formats.push((name, d.to_vec()));
+            }
+        }
+        out.push(formats);
+    }
+    let ms = t0.elapsed().as_millis();
+    if ms > 1000 {
+        let total: usize = out.iter().flatten().map(|(_, d)| d.len()).sum();
+        eprintln!("[pastes] 讀剪貼簿原樣花了 {ms} ms（{} 個項目、{:.1} MB）", out.len(), total as f64 / 1_048_576.0);
+    }
+    out
 }
 
 pub fn frontmost() -> Option<Frontmost> {
@@ -122,7 +150,26 @@ fn png_to_tiff(png: &[u8]) -> Option<Vec<u8>> {
 pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
     let pb = pasteboard();
     unsafe { pb.clearContents() };
-    let ok = if !p.files.is_empty() && !plain {
+    let ok = if !p.raw.is_empty() && !plain {
+        // 照原樣放回每個項目的每種格式（格式相容）；來源標記放在第一個項目
+        let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = p
+            .raw
+            .iter()
+            .enumerate()
+            .map(|(i, formats)| {
+                let item = unsafe { NSPasteboardItem::new() };
+                for (ty, data) in formats {
+                    unsafe { item.setData_forType(&NSData::with_bytes(data), &ns(ty)) };
+                }
+                if i == 0 {
+                    unsafe { item.setString_forType(&ns(SELF_BUNDLE), &ns(T_SOURCE)) };
+                }
+                ProtocolObject::from_retained(item)
+            })
+            .collect();
+        let arr = NSArray::from_retained_slice(&items);
+        unsafe { pb.writeObjects(&arr) }
+    } else if !p.files.is_empty() && !plain {
         let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = p
             .files
             .iter()
@@ -146,7 +193,9 @@ pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
         }
         ok
     } else {
-        let text = p.text.clone().unwrap_or_default();
+        // 純文字也用原樣裡的那份（結尾換行、CRLF 都跟原本一樣）
+        let raw_text = p.raw.first().and_then(|f| f.iter().find(|(t, _)| t == T_STRING)).and_then(|(_, d)| String::from_utf8(d.clone()).ok());
+        let text = raw_text.or_else(|| p.text.clone()).unwrap_or_default();
         let ok = unsafe { pb.setString_forType(&ns(&text), &ns(T_STRING)) };
         if !plain {
             if let Some(html) = &p.html {
@@ -158,7 +207,7 @@ pub fn write(p: &ClipPayload, plain: bool) -> Result<i64> {
         }
         ok
     };
-    if p.files.is_empty() || plain {
+    if (p.files.is_empty() || plain) && (p.raw.is_empty() || plain) {
         unsafe { pb.setString_forType(&ns(SELF_BUNDLE), &ns(T_SOURCE)) };
     }
     if !ok {

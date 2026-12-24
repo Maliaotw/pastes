@@ -53,6 +53,8 @@ const CLIPS_COLUMNS: &str = r#"
     -- 第四期：使用者寫在這一筆上的備註、最後一次改備註的時間
     note          TEXT,
     note_at       INTEGER,
+    -- 格式相容：剪貼簿原樣沒存的原因（例如超過每筆上限）
+    raw_note      TEXT,
     UNIQUE(kind, hash)
 "#;
 
@@ -121,7 +123,21 @@ const V2_COLUMNS: &[(&str, &str)] = &[
 ];
 
 /// 版本 3（第四期）加的欄位。
-const V3_COLUMNS: &[(&str, &str)] = &[("note", "TEXT"), ("note_at", "INTEGER")];
+const V3_COLUMNS: &[(&str, &str)] = &[("note", "TEXT"), ("note_at", "INTEGER"), ("raw_note", "TEXT")];
+
+/// blobs 裡剪貼簿原樣的格式名：`raw:<第幾個項目>:<格式>`。用前綴和其他附件分開，
+/// 既有用格式名查附件的地方（public.png、thumb、public.html…）都不會讀到它們。
+const RAW_PREFIX: &str = "raw:";
+
+fn raw_format(item: usize, ty: &str) -> String {
+    format!("{RAW_PREFIX}{item}:{ty}")
+}
+
+fn parse_raw_format(f: &str) -> Option<(usize, &str)> {
+    let rest = f.strip_prefix(RAW_PREFIX)?;
+    let (i, ty) = rest.split_once(':')?;
+    Some((i.parse().ok()?, ty))
+}
 
 /// 建立或升級 clips 表。在 open 的寫入交易裡執行，兩個程序同時打開也只會升級一次。
 fn migrate(conn: &Connection) -> Result<()> {
@@ -439,7 +455,9 @@ impl Store {
         let app_name = cap.source.name.clone().or_else(|| cap.source.bundle_id.clone());
 
         // 決定類型與 hash
-        let text = cap.text.as_deref().map(|t| t.trim_end_matches(['\r', '\n'])).filter(|t| !t.trim().is_empty());
+        // 存原樣的文字；判斷「是不是同一筆」時才忽略結尾換行（`ls` 和 `ls\n` 算同一筆）
+        let exact = cap.text.as_deref().filter(|t| !t.trim().is_empty());
+        let text = exact.map(|t| t.trim_end_matches(['\r', '\n']));
         let (kind, hash, bytes) = if !cap.files.is_empty() {
             let joined = cap.files.join("\n");
             (Kind::File, sha256_hex(&[b"file", joined.as_bytes()]), joined.len())
@@ -482,6 +500,10 @@ impl Store {
                 tx.execute("UPDATE clips SET shot = 1 WHERE id = ?1", [id])?;
             }
             tx.commit()?;
+            // 格式換成最近這一次的（同一段文字，這次可能是從別的 App 複製、帶不同格式）
+            if !skip_same_event {
+                self.replace_raw(id, &hash[..20], cap, max_image_bytes)?;
+            }
             return Ok(RecordResult { id, is_new: false, kind, note: None });
         }
 
@@ -512,8 +534,7 @@ impl Store {
 
         let stored_text: Option<String> = match kind {
             Kind::File => Some(cap.files.join("\n")),
-            Kind::Image => text.map(str::to_string),
-            _ => text.map(str::to_string),
+            _ => exact.map(str::to_string),
         };
         let (masked, redact_label, redacted) = match (&stored_text, kind) {
             (Some(t), k) if k != Kind::File => {
@@ -551,7 +572,55 @@ impl Store {
         tx.execute("INSERT INTO clips_fts(rowid, body, app) VALUES(?1, ?2, ?3)", params![id, search_body, app_name.unwrap_or_default()])?;
         tx.execute("INSERT INTO copy_events(clip_id, at, source_app) VALUES(?1, ?2, ?3)", params![id, at, cap.source.name.clone().or(cap.source.bundle_id.clone())])?;
         tx.commit()?;
+        self.replace_raw(id, short, cap, max_image_bytes)?;
         Ok(RecordResult { id, is_new: true, kind, note })
+    }
+
+    /// 存（或換掉）這一筆的剪貼簿原樣。總大小超過每筆上限時不存，記下原因；貼上時改用基本格式。
+    fn replace_raw(&mut self, id: i64, short: &str, cap: &Capture, max_bytes: usize) -> Result<()> {
+        let total: usize = cap.raw.iter().flatten().map(|(_, d)| d.len()).sum();
+        let old: Vec<(i64, String)> = {
+            let mut st = self.conn.prepare("SELECT id, path FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:%'")?;
+            let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v
+        };
+        if cap.raw.is_empty() && old.is_empty() {
+            return Ok(());
+        }
+        let mut rows: Vec<(String, PathBuf, i64)> = Vec::new();
+        let mut note = None;
+        if total > max_bytes {
+            note = Some(format!(
+                "剪貼簿格式共 {:.1} MB，超過每筆上限 {:.0} MB，只留基本格式（文字、HTML、RTF、圖片）",
+                total as f64 / 1_048_576.0,
+                max_bytes as f64 / 1_048_576.0
+            ));
+        } else {
+            // 檔名帶時間：同一筆再複製時換新檔，舊檔在資料庫更新後才刪
+            let gen = now_ms();
+            for (i, item) in cap.raw.iter().enumerate() {
+                for (j, (ty, data)) in item.iter().enumerate() {
+                    let p = self.blob_dir().join(format!("{short}_{gen}_r{i}_{j}.bin"));
+                    fs::write(&p, data)?;
+                    rows.push((raw_format(i, ty), p, data.len() as i64));
+                }
+            }
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM blobs WHERE clip_id = ?1 AND format LIKE 'raw:%'", [id])?;
+        for (f, p, b) in &rows {
+            tx.execute("INSERT INTO blobs(clip_id, format, path, bytes) VALUES(?1, ?2, ?3, ?4)", params![id, f, p.to_string_lossy(), b])?;
+        }
+        tx.execute("UPDATE clips SET raw_note = ?2 WHERE id = ?1", params![id, note])?;
+        tx.commit()?;
+        let blob_dir = self.blob_dir();
+        for (_, p) in old {
+            let p = PathBuf::from(p);
+            if p.starts_with(&blob_dir) {
+                let _ = fs::remove_file(p);
+            }
+        }
+        Ok(())
     }
 
     fn store_image(&self, short: &str, img: &crate::model::ImageData, max_bytes: usize) -> Result<(Vec<BlobRow>, Option<String>)> {
@@ -662,7 +731,7 @@ impl Store {
     // ---------- 讀取 ----------
 
     pub(crate) const COLS: &'static str = "c.id, c.kind, c.text, c.masked, c.redact_label, c.source_app, c.source_bundle, c.first_seen, c.last_seen, c.copy_count, c.pinned, c.redacted, \
-                                c.shot, c.ocr, c.ocr_masked, c.ocr_status, c.pin_group, g.name, c.note, c.note_at";
+                                c.shot, c.ocr, c.ocr_masked, c.ocr_status, c.pin_group, g.name, c.note, c.note_at, c.raw_note";
     /// 所有讀取都從這裡選：LEFT JOIN 分組才拿得到分組名稱與排序。
     pub(crate) const FROM: &'static str = "clips c LEFT JOIN pin_groups g ON g.id = c.pin_group";
     /// 釘選的排序：未分組在最前面，再來依分組排序，同一組內依 pin_sort。⌘1–⌘9 也照這個順序。
@@ -720,6 +789,8 @@ impl Store {
             pin_group_name: if pinned { r.get(17)? } else { None },
             note: r.get(18)?,
             note_at: r.get(19)?,
+            item_count: 0,
+            raw_note: r.get(20)?,
         })
     }
 
@@ -736,6 +807,10 @@ impl Store {
         for row in rows {
             let (cid, format, path, w, h, b) = row?;
             let Some(v) = views.iter_mut().find(|v| v.id == cid) else { continue };
+            if let Some((item, _)) = parse_raw_format(&format) {
+                v.item_count = v.item_count.max(item as i64 + 1);
+                continue;
+            }
             match format.as_str() {
                 "public.html" | "public.rtf" => v.has_rich = true,
                 "thumb" => {
@@ -1034,10 +1109,23 @@ impl Store {
             p.files = text.clone().unwrap_or_default().lines().map(str::to_string).collect();
         }
         p.text = text;
-        let mut st = self.conn.prepare("SELECT format, path FROM blobs WHERE clip_id = ?1")?;
+        let mut st = self.conn.prepare("SELECT format, path FROM blobs WHERE clip_id = ?1 ORDER BY id")?;
+        let mut raw_ok = true;
         for row in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (format, path) = row?;
             let read = || fs::read(&path).ok();
+            if let Some((item, ty)) = parse_raw_format(&format) {
+                match read() {
+                    Some(d) => {
+                        while p.raw.len() <= item {
+                            p.raw.push(Vec::new());
+                        }
+                        p.raw[item].push((ty.to_string(), d));
+                    }
+                    None => raw_ok = false,
+                }
+                continue;
+            }
             match format.as_str() {
                 "public.html" => p.html = read(),
                 "public.rtf" => p.rtf = read(),
@@ -1045,6 +1133,10 @@ impl Store {
                 "thumb" if p.png.is_none() => p.png = read(),
                 _ => {}
             }
+        }
+        // 原樣缺了任何一個檔案就整份不用，免得貼出半套格式
+        if !raw_ok || p.raw.iter().any(|i| i.is_empty()) {
+            p.raw.clear();
         }
         Ok(p)
     }

@@ -246,11 +246,11 @@
           <option value={0}>永久</option>
         </select>
       </label>
-      <label>單張圖片原圖上限（MB）
+      <label>每筆上限（MB）
         <input type="number" min="1" max="500" bind:value={s.max_image_mb} />
       </label>
     </div>
-    <p class="hint">釘選的與日報不受保留天數限制。超過上限的圖片只留 256px 縮圖。</p>
+    <p class="hint">釘選的、寫了備註的不受保留天數限制。每筆上限：剪貼簿原樣（各 App 的原生格式）超過時只留文字、HTML、RTF、圖片等基本格式；圖片原圖超過時只留 256px 縮圖。</p>
     <h3>圖片文字辨識</h3>
     <label class="check"><input type="checkbox" bind:checked={s.ocr_enabled} /> 辨識圖片與截圖裡的文字，讓它們可以用字搜尋</label>
     <p class="hint">

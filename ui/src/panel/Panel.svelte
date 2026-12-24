@@ -500,7 +500,7 @@
                 {#each highlight(rowTitle(c), terms) as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}
               </span>
               {#if c.note}<span class="rnote">✎ {#each highlight(c.note.split("\n")[0], terms) as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}</span>{/if}
-              <span class="meta">{kindLabel(c)} · {c.source_app ?? "未知來源"} · {relTime(c.last_seen)}{c.copy_count > 1 ? ` · ${c.copy_count} 次` : ""}</span>
+              <span class="meta">{kindLabel(c)} · {c.source_app ?? "未知來源"} · {relTime(c.last_seen)}{c.copy_count > 1 ? ` · ${c.copy_count} 次` : ""}{(c.item_count ?? 0) > 1 ? ` · 共 ${c.item_count} 個` : ""}</span>
             </span>
             {#if c.pin_slot}<span class="hk" aria-label={`⌘${c.pin_slot} 直接貼上`}>⌘{c.pin_slot}</span>{/if}
           </div>
@@ -549,6 +549,8 @@
             <pre class={{ "mono": current.kind === "code" }}>{current.body}{current.body_truncated ? "\n…（太長，只顯示前 20000 字）" : ""}</pre>
           {/if}
         </div>
+        {#if (current.item_count ?? 0) > 1}<p class="small">共 {current.item_count} 個項目，貼上時全部一起貼（預覽只顯示第一個）</p>{/if}
+        {#if current.raw_note}<p class="small">{current.raw_note}</p>{/if}
         {#if noteFor === current.id}
           <div class="note-edit">
             <label for="note-in" class="small">這一筆的備註（↵ 存、⇧↵ 換行、Esc 取消；清空再存＝刪掉）</label>
